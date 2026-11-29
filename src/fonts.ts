@@ -13,8 +13,9 @@ import type { BlobStore } from "./library-store.js";
  * A text style is stored on a library item (`textStyle`); an item without one uses DEFAULT_TEXT_STYLE.
  */
 
-export const FONT_UPLOAD_MAX_BYTES = 2 * 1024 * 1024;
-export const FONT_UPLOAD_MAX_COUNT = 8;
+/** Any font file the header check accepts (ttf, otf, woff, woff2) up to this size. */
+export const FONT_UPLOAD_MAX_BYTES = 16 * 1024 * 1024;
+export const FONT_UPLOAD_MAX_COUNT = 32;
 export const TEXT_SIZE_MIN = 50;
 export const TEXT_SIZE_MAX = 200;
 export const TEXT_LINE_HEIGHT_MIN = 1;
@@ -63,8 +64,17 @@ export const CURATED_OPEN_FONTS: readonly { name: string; licence: string; sourc
   { name: "Atkinson Hyperlegible", licence: "SIL Open Font License 1.1", source: "https://fonts.google.com/specimen/Atkinson+Hyperlegible" }
 ];
 
+/**
+ * Defaults per role. Headings (hymn number and title, PowerPoint slide titles) use Martti; everything else (hymn
+ * stanzas, PowerPoint bullets) uses Aptos. Both are uploaded faces in the font store, keyed by their content hash,
+ * so the same file always gets the same id. If a face is not uploaded on a machine, the stack falls back to a serif.
+ */
+export const DEFAULT_BODY_FONT = "upload:01bbd2d3bd48"; // Aptos
+export const DEFAULT_HEADING_FONT = "upload:54e69046ea0b"; // Martti Regular
+
 export const DEFAULT_TEXT_STYLE: Required<TextStyle> = {
-  font: "martti",
+  font: DEFAULT_BODY_FONT,
+  headingFont: DEFAULT_HEADING_FONT,
   sizePercent: 100,
   weight: 400,
   lineHeight: 1.32
@@ -72,8 +82,10 @@ export const DEFAULT_TEXT_STYLE: Required<TextStyle> = {
 
 /** Stored on a library item. Every field is optional; a missing field takes the default. */
 export interface TextStyle {
-  /** A built-in font id (martti, aptos, georgia, sans) or `upload:<id>` of an uploaded font. */
+  /** Body font: a built-in font id (martti, aptos, georgia, sans) or `upload:<id>` of an uploaded font. */
   font?: string;
+  /** Heading font, same id format as `font`. */
+  headingFont?: string;
   /** Size relative to the layout's size, 50-200. */
   sizePercent?: number;
   weight?: TextWeight;
@@ -85,6 +97,8 @@ export interface TextStyle {
 export interface ResolvedTextStyle {
   font: string;
   family: string;
+  headingFont: string;
+  headingFamily: string;
   sizePercent: number;
   weight: TextWeight;
   lineHeight: number;
@@ -93,7 +107,7 @@ export interface ResolvedTextStyle {
 export type TextStyleParse = { ok: true; value: TextStyle | null } | { ok: false; message: string };
 
 const UPLOAD_PREFIX = "upload:";
-const KNOWN_KEYS = new Set(["font", "sizePercent", "weight", "lineHeight"]);
+const KNOWN_KEYS = new Set(["font", "headingFont", "sizePercent", "weight", "lineHeight"]);
 
 /** Checks a text style from a request. null clears it (the default applies). */
 export function parseTextStyle(input: unknown): TextStyleParse {
@@ -109,6 +123,12 @@ export function parseTextStyle(input: unknown): TextStyleParse {
       return { ok: false, message: "textStyle.font must be a built-in font id or upload:<id>" };
     }
     value.font = body.font;
+  }
+  if (body.headingFont !== undefined) {
+    if (typeof body.headingFont !== "string" || !isFontId(body.headingFont)) {
+      return { ok: false, message: "textStyle.headingFont must be a built-in font id or upload:<id>" };
+    }
+    value.headingFont = body.headingFont;
   }
   if (body.sizePercent !== undefined) {
     if (!Number.isInteger(body.sizePercent) || (body.sizePercent as number) < TEXT_SIZE_MIN || (body.sizePercent as number) > TEXT_SIZE_MAX) {
@@ -142,18 +162,20 @@ export function uploadFamilyName(id: string): string {
 }
 
 /** Resolves a stored (or missing) text style to what the stage page applies. */
+function familyOf(fontId: string): string {
+  if (fontId.startsWith(UPLOAD_PREFIX)) {
+    return `"${uploadFamilyName(fontId.slice(UPLOAD_PREFIX.length))}", Georgia, "Times New Roman", serif`;
+  }
+  return BUILT_IN_FONTS.find((font) => font.id === fontId)?.stack ?? BUILT_IN_FONTS[0]!.stack;
+}
+
 export function resolveTextStyle(style: TextStyle | null | undefined): ResolvedTextStyle {
   const merged = { ...DEFAULT_TEXT_STYLE, ...(style ?? {}) };
-  let family: string;
-  if (merged.font.startsWith(UPLOAD_PREFIX)) {
-    const id = merged.font.slice(UPLOAD_PREFIX.length);
-    family = `"${uploadFamilyName(id)}", Georgia, "Times New Roman", serif`;
-  } else {
-    family = BUILT_IN_FONTS.find((font) => font.id === merged.font)?.stack ?? BUILT_IN_FONTS[0]!.stack;
-  }
   return {
     font: merged.font,
-    family,
+    family: familyOf(merged.font),
+    headingFont: merged.headingFont,
+    headingFamily: familyOf(merged.headingFont),
     sizePercent: merged.sizePercent,
     weight: merged.weight,
     lineHeight: merged.lineHeight

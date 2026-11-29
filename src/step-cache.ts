@@ -18,6 +18,7 @@ import type { BlobStore } from "./library-store.js";
 import type { PipgmFrameRenderer } from "./frame.js";
 import { getResolutionForOrientation, type PiPgmItem, type PiPgmOrientation, type PiPgmPipelineSnapshot } from "./pipgm-model.js";
 import { renderPiPgmStageHtml } from "./stage-html.js";
+import { resolveTextStyle } from "./fonts.js";
 
 /** Item kinds whose steps are still pictures. Video, audio and YouTube are not. */
 export const STILL_KINDS: ReadonlySet<string> = new Set(["pptx", "hymn", "image", "canva"]);
@@ -181,8 +182,8 @@ export function itemVersion(item: PiPgmItem, orientationOrVariant: PiPgmOrientat
     : variantResolution(norm);
   const parts: unknown[] =
     norm === "landscape" || norm === "portrait"
-      ? [item.kind, item.title, item.steps, width, height, item.textStyle ?? null]
-      : [item.kind, item.title, item.steps, width, height, item.textStyle ?? null, norm];
+      ? [item.kind, item.title, item.steps, width, height, resolveTextStyle(item.textStyle)]
+      : [item.kind, item.title, item.steps, width, height, resolveTextStyle(item.textStyle), norm];
   return createHash("sha256")
     .update(JSON.stringify(parts))
     .digest("hex")
