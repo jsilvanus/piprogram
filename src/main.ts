@@ -57,7 +57,7 @@ async function main(): Promise<void> {
   const localDevices = parseLocalAudioDevices(process.env.PIPGM_LOCAL_AUDIO_DEVICES);
   const app = buildPipgmServer({
     ...(libraryStore ? { libraryStore } : {}),
-    ...(blobStore ? { stepStore: blobStore, playlistStore: blobStore } : {}),
+    ...(blobStore ? { stepStore: blobStore, playlistStore: blobStore, fontStore: blobStore } : {}),
     apiKey,
     // PIPGM_HYMNALS: "VK=Virsikirja,LV=Lasten virsi" or a JSON array of {prefix, name}.
     hymnals: parseHymnals(process.env.PIPGM_HYMNALS),

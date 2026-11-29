@@ -35,10 +35,13 @@ import type { AudioToPcm } from "./feed-audio.js";
 import { AUDIO_LEVEL_NAMES, isAudioLevelName } from "./audio-levels.js";
 import { ALSA_DEVICE, LocalAudio, SoundOutputState, SOUND_OUTPUTS, isSoundOutput, type SoundOutput, type SpawnLocalPlayer } from "./local-audio.js";
 import { PublishController } from "./publish-controller.js";
+import { BUILT_IN_FONTS, CURATED_OPEN_FONTS, DEFAULT_TEXT_STYLE, FontRegistry, FONT_UPLOAD_MAX_BYTES, parseTextStyle, setActiveFontRegistry, type TextStyle } from "./fonts.js";
 import { RuntimeSettingsFile } from "./runtime-settings.js";
 import { ffmpegAudioToPcm } from "./feed-audio.js";
 
 export interface PipgmServerOptions extends PiPgmServiceOptions {
+  /** Where uploaded fonts are kept (default: memory). */
+  fontStore?: BlobStore | undefined;
   /** The known hymnals (prefix and name); default VK and LV. A hymn number may carry any prefix, known or not. */
   hymnals?: Hymnal[] | undefined;
   /** How often an unloaded library or unsaved items are retried against the store (default 60 s). */
@@ -281,6 +284,9 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
   });
   service.setStepImages(steps);
 
+  const fonts = new FontRegistry(options.fontStore ?? new MemoryBlobStore());
+  void fonts.load().catch(() => undefined);
+  setActiveFontRegistry(fonts);
   const playlists = new PlaylistStore(options.playlistStore ?? new MemoryBlobStore());
   const active = new ActiveFolderStore(options.playlistStore ?? new MemoryBlobStore());
   const storageDown = (reply: FastifyReply, error: unknown) =>
@@ -1267,14 +1273,24 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
   });
 
   // Rename an item and/or set its library type (type null = back to the default of its kind).
-  app.patch<{ Params: { itemId: string }; Body: { title?: unknown; type?: unknown } }>("/api/v1/pipgm/items/:itemId", async (request, reply) => {
+  app.patch<{ Params: { itemId: string }; Body: { title?: unknown; type?: unknown; textStyle?: unknown } }>("/api/v1/pipgm/items/:itemId", async (request, reply) => {
     const body = request.body ?? {};
     if (body.title !== undefined && typeof body.title !== "string") return invalid(reply, "INVALID_TITLE", "title must be a string");
     if (body.type !== undefined && body.type !== null && typeof body.type !== "string") return invalid(reply, "INVALID_TYPE", "type must be a string or null");
-    if (body.title === undefined && body.type === undefined) return invalid(reply, "NOTHING_TO_CHANGE", "give title and/or type");
+    if (body.title === undefined && body.type === undefined && body.textStyle === undefined) return invalid(reply, "NOTHING_TO_CHANGE", "give title, type and/or textStyle");
+    let textStyle: TextStyle | null | undefined;
+    if (body.textStyle !== undefined) {
+      const parsed = parseTextStyle(body.textStyle);
+      if (!parsed.ok) return invalid(reply, "INVALID_TEXT_STYLE", parsed.message);
+      if (parsed.value?.font?.startsWith("upload:") && !fonts.get(parsed.value.font.slice("upload:".length))) {
+        return invalid(reply, "UNKNOWN_FONT", `no uploaded font ${parsed.value.font}`);
+      }
+      textStyle = parsed.value;
+    }
     const result = service.updateItem(request.params.itemId, {
       ...(body.title !== undefined ? { title: body.title as string } : {}),
-      ...(body.type !== undefined ? { type: body.type as string | null } : {})
+      ...(body.type !== undefined ? { type: body.type as string | null } : {}),
+      ...(textStyle !== undefined ? { textStyle } : {})
     });
     if (result === "ITEM_NOT_FOUND") {
       return reply.code(404).send({ error: { code: "ITEM_NOT_FOUND", message: `Unknown library item: ${request.params.itemId}` } });
@@ -1282,6 +1298,45 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
     if (result === "INVALID_TYPE") return invalid(reply, "INVALID_TYPE", "type must be lowercase letters, digits and dashes (at most 32)");
     if (result === "INVALID_TITLE") return invalid(reply, "INVALID_TITLE", "title must be 1-200 characters");
     return result;
+  });
+
+  // ---- Fonts for hymn and slide text (src/fonts.ts) -----------------------------------------------
+  app.get("/api/v1/pipgm/fonts", async () => ({
+    builtIn: BUILT_IN_FONTS,
+    uploaded: fonts.list(),
+    curated: CURATED_OPEN_FONTS,
+    default: DEFAULT_TEXT_STYLE
+  }));
+
+  app.post<{ Body: { name?: unknown; filename?: unknown; dataBase64?: unknown } }>("/api/v1/pipgm/fonts", async (request, reply) => {
+    const body = request.body ?? {};
+    if (typeof body.name !== "string" || !body.name.trim()) return invalid(reply, "INVALID_FONT_NAME", "name is required");
+    if (typeof body.dataBase64 !== "string" || !body.dataBase64) return invalid(reply, "FONT_DATA_REQUIRED", "dataBase64 is required");
+    const data = Buffer.from(body.dataBase64, "base64");
+    if (data.length > FONT_UPLOAD_MAX_BYTES) {
+      return reply.code(413).send({ error: { code: "FONT_TOO_LARGE", message: `a font file must be at most ${FONT_UPLOAD_MAX_BYTES} bytes` } });
+    }
+    const result = await fonts.add({
+      name: body.name,
+      filename: typeof body.filename === "string" && body.filename.trim() ? body.filename.trim() : "font",
+      data
+    });
+    if (!result.ok) return reply.code(result.status).send({ error: { code: result.code, message: result.message } });
+    return reply.code(result.reused ? 200 : 201).send({ font: result.font, reused: result.reused });
+  });
+
+  app.get<{ Params: { fontId: string } }>("/api/v1/pipgm/fonts/:fontId/file", async (request, reply) => {
+    const entry = fonts.get(request.params.fontId);
+    if (!entry) return reply.code(404).send({ error: { code: "FONT_NOT_FOUND", message: `Unknown font: ${request.params.fontId}` } });
+    const mime = fonts.mimeType(request.params.fontId) ?? "application/octet-stream";
+    return reply.header("cache-control", "public, max-age=86400").type(mime).send(entry.data);
+  });
+
+  app.delete<{ Params: { fontId: string } }>("/api/v1/pipgm/fonts/:fontId", async (request, reply) => {
+    if (!(await fonts.remove(request.params.fontId))) {
+      return reply.code(404).send({ error: { code: "FONT_NOT_FOUND", message: `Unknown font: ${request.params.fontId}` } });
+    }
+    return { deleted: true, id: request.params.fontId };
   });
 
   // ---- Active folder: hand-picked items plus the items whose useAt covers the day -----------------

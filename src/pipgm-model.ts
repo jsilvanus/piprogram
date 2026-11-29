@@ -197,6 +197,8 @@ export interface PiPgmStepDescriptor {
   assetUrl?: string;
 }
 
+import type { ResolvedTextStyle, TextStyle } from "./fonts.js";
+
 export interface PiPgmItem {
   id: string;
   /** Set on a playlist entry (never on a library item): the same item can be in a playlist several times, each with its own entry id. */
@@ -221,6 +223,8 @@ export interface PiPgmItem {
    * song, jingle. Not set = the default for the item's kind.
    */
   type?: string;
+  /** Font, size, weight and line height of the text on this item (src/fonts.ts). Not set = the default. */
+  textStyle?: TextStyle;
 }
 
 export type PiPgmMobileSignCode =
@@ -263,6 +267,8 @@ export interface PiPgmPipelineSnapshot {
   fadeDurationMs: number;
   /** Chroma key colour (#rrggbb) for ATEM feeds; null = the normal stage background (projectors). */
   keyColor: string | null;
+  /** The text style of the item on air (or the default): what the stage page applies to hymn and slide text. */
+  textStyle: ResolvedTextStyle;
   /** Sound is armed (allowed). Off by default; arming lasts until `audioArmedUntil`. */
   audioEnabled: boolean;
   audioArmedUntil: string | null;

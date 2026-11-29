@@ -139,6 +139,17 @@ The generated client reads every non-JSON body as text, so it cannot return the 
 
 Playlists from the CLI: `piprogram playlists list|get|save|load|export|import|generate|delete` and `piprogram pipelines playlist steps|order` (see `piprogram help`). `export` writes the `piprogram.playlist/1` document without its id, `import` makes a new saved playlist from such a file, so playlists can move between Pis.
 
+## Fonts for hymn and slide text
+
+Every library item (hymn, slides, PowerPoint) can carry a text style: `textStyle` = `{font, sizePercent, weight, lineHeight}` (`PATCH /api/v1/pipgm/items/{id}`, `null` clears it). The defaults are Martti, 100 %, weight 400, line height 1.32. `font` is a built-in id (`martti`, `aptos`, `georgia`, `sans`) or `upload:<id>` of an uploaded font. The stage page and the step pictures both read it (`src/fonts.ts`, `src/stage-html.ts`); a change re-renders the item's step pictures and reaches the copies in playlists at once, so an item already on air changes too.
+
+- **Martti and Aptos are not bundled.** They are used when the render machine has them installed; otherwise the stack falls back to a serif (Martti) or a sans-serif (Aptos) face. To have them on every machine, upload the font file.
+- **Upload:** `POST /api/v1/pipgm/fonts` with `{name, filename, dataBase64}` takes ttf, otf, woff or woff2 (at most 2 MB, at most 8 fonts; the file's header is checked, not its name). `GET /api/v1/pipgm/fonts` lists the built-in, uploaded and suggested fonts; `DELETE /api/v1/pipgm/fonts/{id}` removes one (items that used it fall back to the default face). CLI: `fonts list`, `fonts upload <file> [--name n]`, `fonts delete <id>`, and `items set <id> --font ... --size 50-200 --weight 300-700 --line-height 1-2`.
+- **Suggested open-licence fonts** (not bundled; download them and upload): Noto Serif and Atkinson Hyperlegible, both under the SIL Open Font License 1.1 (`GET /api/v1/pipgm/fonts` returns the sources).
+- **Storage:** uploads are kept in the font store (`PIPGM_STORAGE_URL` puts them in pistorage, memory otherwise). They are served from this server, so frame renders reach them through the same base URL as the other assets.
+- **Not built:** per-slide styles inside one hymn or slide deck (a style is per item), and autofit (dropped on 24 November 2026).
+- Tests: `src/fonts.test.ts`. The stage was checked by hand in Chromium with DejaVu Serif as the uploaded face (the picture changes with the upload); Martti and Aptos were not available on the test machine.
+
 ## Future work: video playback on feeds
 
 Video and YouTube items can be created and cued today, but a feed only publishes still PNG frames, so moving pictures and their sound do not reach the HDMI side (see "Publishing the feeds to MediaMTX"). Planned, not built:
