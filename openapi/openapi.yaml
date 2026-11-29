@@ -9,6 +9,7 @@ tags:
   - name: System
   - name: Pipelines
   - name: Items
+  - name: Fonts
   - name: Library
 paths:
   /health:
@@ -1185,6 +1186,10 @@ paths:
               properties:
                 title: {type: string}
                 type: {type: string, nullable: true, description: "Lowercase letters, digits and dashes, at most 32"}
+                textStyle:
+                  nullable: true
+                  description: "Font of the hymn and slide text on this item; null = the default (Martti, 100 %, weight 400, line height 1.32)"
+                  $ref: "#/components/schemas/TextStyle"
       responses:
         "200":
           description: The updated item
@@ -1819,6 +1824,92 @@ paths:
                 $ref: "#/components/schemas/Item"
         "422":
           $ref: "#/components/responses/Invalid"
+  /api/v1/pipgm/fonts:
+    get:
+      operationId: listFonts
+      tags: [Fonts]
+      summary: The built-in fonts, uploaded fonts, suggested open-licence fonts and the default text style
+      responses:
+        "200":
+          description: Font lists
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  builtIn:
+                    type: array
+                    items: {type: object, properties: {id: {type: string}, name: {type: string}, stack: {type: string}, note: {type: string}}}
+                  uploaded:
+                    type: array
+                    items: {$ref: "#/components/schemas/UploadedFont"}
+                  curated:
+                    type: array
+                    items: {type: object, properties: {name: {type: string}, licence: {type: string}, source: {type: string}}}
+                  default: {$ref: "#/components/schemas/TextStyle"}
+    post:
+      operationId: uploadFont
+      tags: [Fonts]
+      summary: Upload a ttf, otf, woff or woff2 font (at most 2 MB; at most 8 fonts). Identical bytes are reused.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, dataBase64]
+              properties:
+                name: {type: string, description: "1-60 characters"}
+                filename: {type: string}
+                dataBase64: {type: string, description: "The font file, base64"}
+      responses:
+        "201":
+          description: Stored; the font is `upload:<id>` in a text style
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  font: {$ref: "#/components/schemas/UploadedFont"}
+                  reused: {type: boolean}
+        "200":
+          description: The same bytes were already stored
+        "409":
+          description: Limit of uploaded fonts reached
+        "413":
+          description: The file is too large
+        "422":
+          $ref: "#/components/responses/Invalid"
+  /api/v1/pipgm/fonts/{fontId}/file:
+    get:
+      operationId: getFontFile
+      tags: [Fonts]
+      summary: The font file (served to the stage page and frame renders)
+      parameters:
+        - in: path
+          name: fontId
+          required: true
+          schema: {type: string}
+      responses:
+        "200":
+          description: The font bytes
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/pipgm/fonts/{fontId}:
+    delete:
+      operationId: deleteFont
+      tags: [Fonts]
+      summary: Remove an uploaded font. Items that use it fall back to the default face.
+      parameters:
+        - in: path
+          name: fontId
+          required: true
+          schema: {type: string}
+      responses:
+        "200":
+          description: Deleted
+        "404":
+          $ref: "#/components/responses/NotFound"
   /api/v1/pipgm/assets/{assetId}:
     get:
       operationId: getAsset
@@ -1894,6 +1985,26 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
   schemas:
+    TextStyle:
+      type: object
+      additionalProperties: false
+      description: "Hymn and slide text. Every field is optional; a missing one takes the default."
+      properties:
+        font:
+          type: string
+          description: "A built-in id (martti, aptos, georgia, sans) or upload:<id> of an uploaded font"
+        sizePercent: {type: integer, minimum: 50, maximum: 200}
+        weight: {type: integer, enum: [300, 400, 500, 600, 700]}
+        lineHeight: {type: number, minimum: 1, maximum: 2}
+    UploadedFont:
+      type: object
+      properties:
+        id: {type: string, description: "12 hex characters; the font is upload:<id> in a text style"}
+        name: {type: string}
+        filename: {type: string}
+        format: {type: string, enum: [truetype, opentype, woff, woff2]}
+        bytes: {type: integer}
+        createdAt: {type: string, format: date-time}
     PublishSettings:
       type: object
       properties:

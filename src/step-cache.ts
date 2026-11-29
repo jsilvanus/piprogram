@@ -181,8 +181,8 @@ export function itemVersion(item: PiPgmItem, orientationOrVariant: PiPgmOrientat
     : variantResolution(norm);
   const parts: unknown[] =
     norm === "landscape" || norm === "portrait"
-      ? [item.kind, item.title, item.steps, width, height]
-      : [item.kind, item.title, item.steps, width, height, norm];
+      ? [item.kind, item.title, item.steps, width, height, item.textStyle ?? null]
+      : [item.kind, item.title, item.steps, width, height, item.textStyle ?? null, norm];
   return createHash("sha256")
     .update(JSON.stringify(parts))
     .digest("hex")

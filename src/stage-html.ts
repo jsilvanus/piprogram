@@ -1,4 +1,5 @@
 import type { PiPgmPipelineSnapshot } from "./pipgm-model.js";
+import { activeFontFaceCss, resolveTextStyle, type ResolvedTextStyle } from "./fonts.js";
 
 function escapeHtml(text: string): string {
   return text
@@ -34,9 +35,15 @@ const TRANSPARENT_STYLE = `  <style>
   </style>
 `;
 
+/** The CSS custom properties the hymn and slide text reads (see the text rules below). */
+export function textStyleVars(style: ResolvedTextStyle): string {
+  return `--text-family: ${style.family}; --text-scale: ${style.sizePercent / 100}; --text-weight: ${style.weight}; --text-line-height: ${style.lineHeight};`;
+}
+
 export function renderPiPgmStageHtml(pipeline: PiPgmPipelineSnapshot, options: PiPgmStageHtmlOptions = {}): string {
   const initialJson = JSON.stringify(pipeline).replace(/<\//g, "<\\/");
   const isPortrait = pipeline.orientation === "portrait";
+  const text = pipeline.textStyle ?? resolveTextStyle(null);
 
   return `<!DOCTYPE html>
 <html lang="fi">
@@ -49,7 +56,9 @@ export function renderPiPgmStageHtml(pipeline: PiPgmPipelineSnapshot, options: P
       --stage-w: ${pipeline.resolution.width}px;
       --stage-h: ${pipeline.resolution.height}px;
       --fade-ms: ${pipeline.fadeDurationMs}ms;
+      ${textStyleVars(text)}
     }
+${activeFontFaceCss()}
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
       width: 100vw;
@@ -94,8 +103,8 @@ export function renderPiPgmStageHtml(pipeline: PiPgmPipelineSnapshot, options: P
       animation: fadeSlideIn 320ms ease-out;
     }
     .hymn-number {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      font-size: ${isPortrait ? "5vw" : "3.2vw"};
+      font-family: var(--text-family);
+      font-size: calc(${isPortrait ? "5vw" : "3.2vw"} * var(--text-scale));
       letter-spacing: 0.08em;
       color: #fbbf24;
       font-weight: 700;
@@ -106,8 +115,10 @@ export function renderPiPgmStageHtml(pipeline: PiPgmPipelineSnapshot, options: P
       display: flex;
       flex-direction: column;
       gap: 1.4vh;
-      font-size: ${isPortrait ? "7vw" : "4.4vw"};
-      line-height: 1.32;
+      font-family: var(--text-family);
+      font-weight: var(--text-weight);
+      font-size: calc(${isPortrait ? "7vw" : "4.4vw"} * var(--text-scale));
+      line-height: var(--text-line-height);
       color: #ffffff;
       text-shadow: 0 2px 12px rgba(0,0,0,0.85);
     }
@@ -121,10 +132,10 @@ export function renderPiPgmStageHtml(pipeline: PiPgmPipelineSnapshot, options: P
       align-items: flex-start;
       text-align: left;
       padding: 4vh 5vw;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: var(--text-family);
     }
     .pptx-title {
-      font-size: ${isPortrait ? "5.5vw" : "3.6vw"};
+      font-size: calc(${isPortrait ? "5.5vw" : "3.6vw"} * var(--text-scale));
       font-weight: 700;
       color: #f8fafc;
       margin-bottom: 4vh;
@@ -136,7 +147,8 @@ export function renderPiPgmStageHtml(pipeline: PiPgmPipelineSnapshot, options: P
       display: flex;
       flex-direction: column;
       gap: 2.2vh;
-      font-size: ${isPortrait ? "4.0vw" : "2.4vw"};
+      font-size: calc(${isPortrait ? "4.0vw" : "2.4vw"} * var(--text-scale));
+      font-weight: var(--text-weight);
       color: #e2e8f0;
       padding-left: 2.4vw;
     }
@@ -236,7 +248,17 @@ ${options.transparent ? TRANSPARENT_STYLE : keyStyle(options.keyColor)}</head>
       return div.innerHTML;
     }
 
+    function applyTextStyle(text) {
+      const root = document.documentElement.style;
+      if (!text) return;
+      root.setProperty("--text-family", text.family);
+      root.setProperty("--text-scale", String(text.sizePercent / 100));
+      root.setProperty("--text-weight", String(text.weight));
+      root.setProperty("--text-line-height", String(text.lineHeight));
+    }
+
     function renderStage(state) {
+      applyTextStyle(state.textStyle);
       currentPipeline = state;
       const root = document.getElementById("stage-root");
       const content = document.getElementById("stage-content");

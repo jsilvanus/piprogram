@@ -5,7 +5,7 @@
  */
 
 import { readFile, writeFile } from "node:fs/promises";
-import { ApiError, ItemsService, LibraryService, OpenAPI, PipelinesService, PlaylistsService } from "./generated/index.js";
+import { ApiError, FontsService, ItemsService, LibraryService, OpenAPI, PipelinesService, PlaylistsService } from "./generated/index.js";
 import { PipgmPipelineId as PipelineId } from "./generated/index.js";
 
 export interface CliIo {
@@ -53,7 +53,10 @@ const USAGE = `Usage: piprogram <command>
   playlists delete <playlistId>
   items list [--type t[,t]] [--q words] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--unscheduled] [--sort newest|oldest|title|used]
   items upload-sound <file> [--title t] [--type sound|jingle|...] [--use-at date] [--recorded]   (any audio format; converted to mp3)
-  items set <itemId> [--title t] [--type t|none]
+  items set <itemId> [--title t] [--type t|none] [--font id|upload:<id>|none] [--size 50-200] [--weight 300|400|500|600|700] [--line-height 1-2]
+  fonts list
+  fonts upload <file> [--name n]
+  fonts delete <fontId>
   library active [--date YYYY-MM-DD]   (the active folder: items for the day plus hand-picked ones)
   library active-add <itemId>
   library active-remove <itemId>
@@ -467,7 +470,47 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     if (group === "items" && action === "set") {
       if (!rest[0]) throw new Error("usage: items set <itemId> [--title t] [--type t|none]");
       const type = flag(rest, "--type");
-      io.out(JSON.stringify(await ItemsService.updateItem(rest[0], { ...(flag(rest, "--title") ? { title: flag(rest, "--title") } : {}), ...(type !== undefined ? { type: type === "none" ? null : type } : {}) }), null, 2));
+      const textFlags = ["--font", "--size", "--weight", "--line-height"].filter((name) => flag(rest, name) !== undefined);
+      let textStyle: Record<string, unknown> | null | undefined;
+      if (textFlags.length > 0) {
+        // The server replaces the whole text style, so the flags merge into the item's current one.
+        const current = (await ItemsService.getItem(rest[0])).textStyle ?? {};
+        const font = flag(rest, "--font");
+        const size = flag(rest, "--size");
+        const weight = flag(rest, "--weight");
+        const lineHeight = flag(rest, "--line-height");
+        textStyle = {
+          ...current,
+          ...(font !== undefined ? { font: font === "none" ? undefined : font } : {}),
+          ...(size !== undefined ? { sizePercent: Number(size) } : {}),
+          ...(weight !== undefined ? { weight: Number(weight) } : {}),
+          ...(lineHeight !== undefined ? { lineHeight: Number(lineHeight) } : {})
+        };
+      }
+      io.out(JSON.stringify(await ItemsService.updateItem(rest[0], { ...(flag(rest, "--title") ? { title: flag(rest, "--title") } : {}), ...(type !== undefined ? { type: type === "none" ? null : type } : {}), ...(textStyle !== undefined ? { textStyle } : {}) }), null, 2));
+      return 0;
+    }
+    if (group === "fonts" && action === "list") {
+      const data = await FontsService.listFonts();
+      for (const font of data.builtIn ?? []) io.out(`built-in  ${String(font.id).padEnd(8)} ${font.name}`);
+      for (const font of data.uploaded ?? []) io.out(`uploaded  upload:${font.id}  ${font.name} (${font.format}, ${font.bytes} bytes)`);
+      for (const font of data.curated ?? []) io.out(`suggested ${font.name} (${font.licence}, not bundled): ${font.source}`);
+      return 0;
+    }
+    if (group === "fonts" && action === "upload") {
+      const file = rest[0];
+      if (!file || file.startsWith("--")) throw new Error("usage: fonts upload <file> [--name n]");
+      const bytes = await readFile(file);
+      const filename = file.split(/[\\/]/).pop() ?? file;
+      const name = flag(rest, "--name") ?? filename.replace(/\.(ttf|otf|woff2?)$/i, "");
+      const result = await FontsService.uploadFont({ name, filename, dataBase64: bytes.toString("base64") });
+      io.out(`upload:${result.font.id}  ${result.font.name}${result.reused ? " (already stored)" : ""}`);
+      return 0;
+    }
+    if (group === "fonts" && action === "delete") {
+      if (!rest[0]) throw new Error("usage: fonts delete <fontId>");
+      await FontsService.deleteFont(rest[0]);
+      io.out(`deleted upload:${rest[0]}`);
       return 0;
     }
     if (group === "library" && action === "active") {

@@ -46,6 +46,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { assetsOfEntry, LibraryPersistence } from "./library-store.js";
+import { resolveTextStyle, type TextStyle } from "./fonts.js";
 import type { SavedPlaylistItem } from "./playlist-store.js";
 import { buildPptxSteps, parsePptxPresentation } from "./pptx-adapter.js";
 
@@ -638,7 +639,7 @@ export class PiPgmService {
   }
 
   /** Renames an item and/or changes its library type (null clears the type back to the default). */
-  updateItem(itemId: string, patch: { title?: string; type?: string | null }): PiPgmItem | "ITEM_NOT_FOUND" | "INVALID_TYPE" | "INVALID_TITLE" {
+  updateItem(itemId: string, patch: { title?: string; type?: string | null; textStyle?: TextStyle | null }): PiPgmItem | "ITEM_NOT_FOUND" | "INVALID_TYPE" | "INVALID_TITLE" {
     const item = this.library.get(itemId);
     if (!item) return "ITEM_NOT_FOUND";
     let type: string | undefined;
@@ -651,6 +652,18 @@ export class PiPgmService {
     if (title) item.title = title;
     if (type) item.type = type;
     else if (patch.type === null) delete item.type;
+    if (patch.textStyle !== undefined) {
+      if (patch.textStyle === null) delete item.textStyle;
+      else item.textStyle = { ...patch.textStyle };
+      // A playlist holds its own copy of each item: an edit reaches the copies on the feeds, so an item already on air changes at once.
+      for (const state of this.pipelines.values()) {
+        for (const entry of state.playlist) {
+          if (entry.id !== itemId) continue;
+          if (item.textStyle) entry.textStyle = { ...item.textStyle };
+          else delete entry.textStyle;
+        }
+      }
+    }
     // Only metadata changed: with the item already in the store, the bytes are not sent again.
     this.persistItem(itemId, this.assetIdsOf(item), this.expiryOf(item), this.savedItems.has(itemId));
     return structuredClone(item);
@@ -2169,6 +2182,7 @@ export class PiPgmService {
       fadeToBlack: state.fadeToBlack,
       fadeDurationMs: state.fadeDurationMs,
       keyColor: state.keyColor,
+      textStyle: resolveTextStyle(activeItem?.textStyle),
       audioEnabled: state.audioEnabled,
       audioArmedUntil: state.audioArmedUntil === null ? null : new Date(state.audioArmedUntil).toISOString(),
       volume: state.volume,
