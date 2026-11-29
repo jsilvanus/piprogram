@@ -53,7 +53,7 @@ const USAGE = `Usage: piprogram <command>
   playlists delete <playlistId>
   items list [--type t[,t]] [--q words] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--unscheduled] [--sort newest|oldest|title|used]
   items upload-sound <file> [--title t] [--type sound|jingle|...] [--use-at date] [--recorded]   (any audio format; converted to mp3)
-  items set <itemId> [--title t] [--type t|none] [--font id|upload:<id>|none] [--size 50-200] [--weight 300|400|500|600|700] [--line-height 1-2]
+  items set <itemId> [--title t] [--type t|none] [--font id|upload:<id>|none] [--heading-font id|upload:<id>|none] [--size 50-200] [--weight 300|400|500|600|700] [--line-height 1-2]
   fonts list
   fonts upload <file> [--name n]
   fonts delete <fontId>
@@ -470,18 +470,20 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     if (group === "items" && action === "set") {
       if (!rest[0]) throw new Error("usage: items set <itemId> [--title t] [--type t|none]");
       const type = flag(rest, "--type");
-      const textFlags = ["--font", "--size", "--weight", "--line-height"].filter((name) => flag(rest, name) !== undefined);
+      const textFlags = ["--font", "--heading-font", "--size", "--weight", "--line-height"].filter((name) => flag(rest, name) !== undefined);
       let textStyle: Record<string, unknown> | null | undefined;
       if (textFlags.length > 0) {
         // The server replaces the whole text style, so the flags merge into the item's current one.
         const current = (await ItemsService.getItem(rest[0])).textStyle ?? {};
         const font = flag(rest, "--font");
+        const headingFont = flag(rest, "--heading-font");
         const size = flag(rest, "--size");
         const weight = flag(rest, "--weight");
         const lineHeight = flag(rest, "--line-height");
         textStyle = {
           ...current,
           ...(font !== undefined ? { font: font === "none" ? undefined : font } : {}),
+          ...(headingFont !== undefined ? { headingFont: headingFont === "none" ? undefined : headingFont } : {}),
           ...(size !== undefined ? { sizePercent: Number(size) } : {}),
           ...(weight !== undefined ? { weight: Number(weight) } : {}),
           ...(lineHeight !== undefined ? { lineHeight: Number(lineHeight) } : {})

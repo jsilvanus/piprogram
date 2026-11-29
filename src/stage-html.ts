@@ -37,7 +37,7 @@ const TRANSPARENT_STYLE = `  <style>
 
 /** The CSS custom properties the hymn and slide text reads (see the text rules below). */
 export function textStyleVars(style: ResolvedTextStyle): string {
-  return `--text-family: ${style.family}; --text-scale: ${style.sizePercent / 100}; --text-weight: ${style.weight}; --text-line-height: ${style.lineHeight};`;
+  return `--text-family: ${style.family}; --heading-family: ${style.headingFamily}; --text-scale: ${style.sizePercent / 100}; --text-weight: ${style.weight}; --text-line-height: ${style.lineHeight};`;
 }
 
 export function renderPiPgmStageHtml(pipeline: PiPgmPipelineSnapshot, options: PiPgmStageHtmlOptions = {}): string {
@@ -103,7 +103,7 @@ ${activeFontFaceCss()}
       animation: fadeSlideIn 320ms ease-out;
     }
     .hymn-number {
-      font-family: var(--text-family);
+      font-family: var(--heading-family);
       font-size: calc(${isPortrait ? "5vw" : "3.2vw"} * var(--text-scale));
       letter-spacing: 0.08em;
       color: #fbbf24;
@@ -122,6 +122,9 @@ ${activeFontFaceCss()}
       color: #ffffff;
       text-shadow: 0 2px 12px rgba(0,0,0,0.85);
     }
+    .hymn-title {
+      font-family: var(--heading-family);
+    }
     /* PowerPoint Slide + Step Animation Builds */
     .pptx-slide {
       width: 100%;
@@ -135,6 +138,7 @@ ${activeFontFaceCss()}
       font-family: var(--text-family);
     }
     .pptx-title {
+      font-family: var(--heading-family);
       font-size: calc(${isPortrait ? "5.5vw" : "3.6vw"} * var(--text-scale));
       font-weight: 700;
       color: #f8fafc;

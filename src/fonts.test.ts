@@ -17,6 +17,21 @@ import type { PiPgmPipelineSnapshot } from "./pipgm-model.js";
 // A TrueType header followed by filler: enough for the format check, which is all the registry reads.
 const TTF = Buffer.concat([Buffer.from([0x00, 0x01, 0x00, 0x00]), Buffer.alloc(64, 7)]);
 
+test("defaults: Martti for headings, Aptos for body; headingFont is parsed and resolved", () => {
+  const none = resolveTextStyle(null);
+  assert.equal(none.font, DEFAULT_TEXT_STYLE.font);
+  assert.equal(none.headingFont, DEFAULT_TEXT_STYLE.headingFont);
+  assert.equal(none.font, "upload:01bbd2d3bd48", "body is the uploaded Aptos face");
+  assert.equal(none.headingFont, "upload:54e69046ea0b", "heading is the uploaded Martti Regular face");
+  assert.notEqual(none.family, none.headingFamily);
+  assert.match(none.headingFamily, /PiPgmUpload54e69046ea0b/);
+  const override = resolveTextStyle({ headingFont: "georgia" });
+  assert.equal(override.font, DEFAULT_TEXT_STYLE.font, "setting only the heading keeps the body default");
+  assert.equal(override.headingFamily, resolveTextStyle({ font: "georgia" }).family);
+  assert.deepEqual(parseTextStyle({ headingFont: "upload:0123456789ab" }), { ok: true, value: { headingFont: "upload:0123456789ab" } });
+  assert.equal(parseTextStyle({ headingFont: "comic-sans" }).ok, false);
+});
+
 test("parseTextStyle accepts the four fields, null clears and bad values are refused", () => {
   const ok = parseTextStyle({ font: "aptos", sizePercent: 120, weight: 700, lineHeight: 1.456 });
   assert.deepEqual(ok, { ok: true, value: { font: "aptos", sizePercent: 120, weight: 700, lineHeight: 1.46 } });
@@ -35,7 +50,7 @@ test("resolveTextStyle fills the default and names the family", () => {
   const none = resolveTextStyle(undefined);
   assert.equal(none.font, DEFAULT_TEXT_STYLE.font);
   assert.equal(none.sizePercent, 100);
-  assert.match(none.family, /^"Martti"/);
+  assert.match(none.family, new RegExp(`^"${uploadFamilyName("01bbd2d3bd48")}"`), "body default is Aptos");
   const upload = resolveTextStyle({ font: "upload:0123456789ab", weight: 700 });
   assert.match(upload.family, new RegExp(`^"${uploadFamilyName("0123456789ab")}"`));
   assert.equal(upload.weight, 700);
