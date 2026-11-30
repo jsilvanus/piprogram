@@ -266,7 +266,8 @@ test("frame.png route serves pre-rendered variants from StepImages cache without
   ).json() as { id: string };
 
   await app.inject({ method: "POST", url: `/api/v1/pipgm/items/${created.id}/prepare`, payload: { orientation: "portrait" } });
-  for (let i = 0; i < 60; i += 1) {
+  // Wait for preparation to finish (up to about 60 s on a loaded machine), not for a fixed short count.
+  for (let i = 0; i < 2400; i += 1) {
     await sleep(25);
     const st = (await app.inject({ url: `/api/v1/pipgm/items/${created.id}/steps?orientation=portrait` })).json() as { prepare: { state: string } };
     if (st.prepare.state !== "running") break;
