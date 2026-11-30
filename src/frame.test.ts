@@ -115,6 +115,12 @@ function fakeBrowserHarness(options: { screenshotGate?: boolean } = {}) {
 }
 
 const tick = (ms = 20): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Polls until the condition holds or the deadline passes; the caller's assertion reports the result. */
+async function waitUntil(condition: () => boolean, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition() && Date.now() < deadline) await tick(5);
+}
 const request = (over: Partial<{ transparent: boolean; width: number; height: number }> = {}) => ({
   html: "<p>x</p>",
   width: 320,
@@ -172,18 +178,22 @@ test("renders wait in a queue with concurrency 1, or run together when allowed",
     const render = createChromiumFrameRenderer({ binary: "b", concurrency, spawn: h.spawn, socketFactory: h.socketFactory });
     try {
       const jobs = [render(request()), render(request()), render(request())];
-      await tick();
+      // Wait for the renders to reach the screenshot gate rather than a fixed delay (slow on a loaded machine).
+      await waitUntil(() => h.gates.length >= expectedMax);
       assert.equal(h.gates.length, expectedMax, `concurrency ${concurrency}`);
-      while (h.gates.length) {
+      // Keep releasing gates until every job has settled: a later job reaches its gate only after an earlier one
+      // finishes, which can take longer than a fixed number of ticks on a loaded machine.
+      let settled = false;
+      const all = Promise.all(jobs).finally(() => {
+        settled = true;
+      });
+      all.catch(() => undefined); // reported by the await below, not as an unhandled rejection meanwhile
+      const deadline = Date.now() + 20_000;
+      while (!settled && Date.now() < deadline) {
         h.gates.shift()?.();
-        await tick();
+        await tick(5);
       }
-      // Release whatever started afterwards.
-      for (let i = 0; i < 5 && h.gates.length; i += 1) {
-        h.gates.shift()?.();
-        await tick();
-      }
-      const results = await Promise.all(jobs);
+      const results = await all;
       assert.equal(results.length, 3);
       assert.equal(h.maxActive, expectedMax);
       assert.equal(h.spawns.length, 1);
