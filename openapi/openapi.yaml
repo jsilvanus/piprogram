@@ -1079,6 +1079,8 @@ paths:
         - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 500}}
         - {in: query, name: offset, schema: {type: integer, minimum: 0}}
         - {in: query, name: hymnal, schema: {type: string}, description: "Comma-separated hymnal prefixes (VK, LV, ...): only hymn items of those books. A hymn number without a prefix is VK."}
+        - {in: query, name: tag, schema: {type: string}, description: "Comma-separated tags: items having at least one matching tag (case-insensitive)"}
+        - {in: query, name: tags, schema: {type: string}, description: "Alias for tag (comma-separated tags)"}
       responses:
         "200":
           description: Library items
@@ -1124,6 +1126,15 @@ paths:
                       properties:
                         prefix: {type: string}
                         name: {type: string}
+                  tags:
+                    type: array
+                    description: Tag counts across matching items (before the tag filter), for filter chips
+                    items:
+                      type: object
+                      required: [tag, count]
+                      properties:
+                        tag: {type: string}
+                        count: {type: integer}
         "422":
           $ref: "#/components/responses/Invalid"
   /api/v1/pipgm/hymnals:
@@ -1186,6 +1197,11 @@ paths:
               properties:
                 title: {type: string}
                 type: {type: string, nullable: true, description: "Lowercase letters, digits and dashes, at most 32"}
+                tags:
+                  type: array
+                  nullable: true
+                  items: {type: string}
+                  description: "Optional tags (trimmed, empty dropped, deduplicated); null clears tags"
                 textStyle:
                   nullable: true
                   description: "Font of the hymn and slide text on this item; null = the default (Martti, 100 %, weight 400, line height 1.32)"
@@ -1374,6 +1390,13 @@ paths:
                 pageCount: { type: integer }
                 targetPipelineId: { type: string }
                 cueImmediately: { type: boolean }
+                tags:
+                  type: array
+                  items: { type: string }
+                  description: Optional tags (trimmed, empty dropped, deduplicated)
+                creator: { type: string, description: Optional creator identity (email or name) }
+                createdAt: { type: string, format: date-time, description: Optional ISO 8601 save timestamp }
+                datetime: { type: string, format: date-time, description: Alias for createdAt }
                 useAt:
                   description: >-
                     When the presentation is meant to be used: a day (2026-11-08), an hour (2026-11-08T10), a moment

@@ -1,6 +1,6 @@
 import { formatHymnNumber, sameHymnNumber } from "./hymnals.js";
 import { AudioUploadError, type AudioNormaliser } from "./audio-upload.js";
-import { normalizeLibraryType } from "./library-query.js";
+import { normalizeCreator, normalizeLibraryType, normalizeTags } from "./library-query.js";
 import { DEFAULT_TIMEZONE, parseUseAt, UseAtError, useAtIntervals } from "./use-at.js";
 import { addUsedOn, parseUsedOnDate, removeUsedOn } from "./used-on.js";
 import { PiSwitchClient, type SlideAdvanceResult } from "./piswitch-client.js";
@@ -106,6 +106,25 @@ export interface LoadReport {
 
 const sameIds = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((id, i) => id === b[i]);
 
+function resolveCreatedAt(input: { createdAt?: unknown; datetime?: unknown }): string {
+  const raw = typeof input.createdAt === "string" ? input.createdAt : typeof input.datetime === "string" ? input.datetime : undefined;
+  if (raw) {
+    const trimmed = raw.trim();
+    if (trimmed) {
+      const ms = Date.parse(trimmed);
+      if (!Number.isNaN(ms)) return new Date(ms).toISOString();
+    }
+  }
+  return new Date().toISOString();
+}
+
+function applyItemMetadata(item: PiPgmItem, input: { tags?: unknown; creator?: unknown }): void {
+  const tags = normalizeTags(input.tags);
+  if (tags?.length) item.tags = tags;
+  const creator = normalizeCreator(input.creator);
+  if (creator) item.creator = creator;
+}
+
 export interface CreateHymnItemInput {
   title: string;
   hymnNumber?: string;
@@ -116,6 +135,10 @@ export interface CreateHymnItemInput {
   cueImmediately?: boolean;
   /** Library type: "hymn" (default) or "song" or another name (src/library-query.ts). */
   type?: string;
+  tags?: string[];
+  creator?: string;
+  createdAt?: string;
+  datetime?: string;
 }
 
 export interface CreateYouTubeItemInput {
@@ -127,6 +150,10 @@ export interface CreateYouTubeItemInput {
   loop?: boolean;
   targetPipelineId?: PiPgmPipelineId;
   cueImmediately?: boolean;
+  tags?: string[];
+  creator?: string;
+  createdAt?: string;
+  datetime?: string;
 }
 
 export interface CreateUploadedMediaItemInput {
@@ -148,6 +175,10 @@ export interface CreateUploadedMediaItemInput {
   useAt?: string | string[];
   /** How an audio file came: upload (default) or recording. */
   origin?: "upload" | "recording";
+  tags?: string[];
+  creator?: string;
+  createdAt?: string;
+  datetime?: string;
 }
 
 export interface CreatePptxItemInput {
@@ -168,6 +199,10 @@ export interface CreatePptxItemInput {
   }>;
   targetPipelineId?: PiPgmPipelineId;
   cueImmediately?: boolean;
+  tags?: string[];
+  creator?: string;
+  createdAt?: string;
+  datetime?: string;
 }
 
 export interface PiPgmServiceOptions {
@@ -638,8 +673,11 @@ export class PiPgmService {
     return new Intl.DateTimeFormat("sv-SE", { timeZone: USE_AT_ZONE, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(this.now()));
   }
 
-  /** Renames an item and/or changes its library type (null clears the type back to the default). */
-  updateItem(itemId: string, patch: { title?: string; type?: string | null; textStyle?: TextStyle | null }): PiPgmItem | "ITEM_NOT_FOUND" | "INVALID_TYPE" | "INVALID_TITLE" {
+  /** Renames an item and/or changes its library type, tags, or textStyle (null clears). */
+  updateItem(
+    itemId: string,
+    patch: { title?: string; type?: string | null; textStyle?: TextStyle | null; tags?: string[] | null }
+  ): PiPgmItem | "ITEM_NOT_FOUND" | "INVALID_TYPE" | "INVALID_TITLE" {
     const item = this.library.get(itemId);
     if (!item) return "ITEM_NOT_FOUND";
     let type: string | undefined;
@@ -652,6 +690,16 @@ export class PiPgmService {
     if (title) item.title = title;
     if (type) item.type = type;
     else if (patch.type === null) delete item.type;
+    if (patch.tags !== undefined) {
+      if (patch.tags === null) {
+        delete item.tags;
+      } else {
+        const normalized = normalizeTags(patch.tags);
+        if (normalized?.length) item.tags = normalized;
+        else delete item.tags;
+      }
+      this.syncLibraryItemToPlaylists(item);
+    }
     if (patch.textStyle !== undefined) {
       if (patch.textStyle === null) delete item.textStyle;
       else item.textStyle = { ...patch.textStyle };
@@ -1615,13 +1663,14 @@ export class PiPgmService {
       id,
       title: hymnNumber ? `${hymnNumber} ${title}` : title,
       kind: "hymn",
-      createdAt: new Date().toISOString(),
+      createdAt: resolveCreatedAt(input),
       steps: buildHymnSteps(hymnData),
       hymn: hymnData
     };
 
     const hymnType = normalizeLibraryType(input.type);
     if (hymnType) item.type = hymnType;
+    applyItemMetadata(item, input);
     this.library.set(item.id, item);
     this.persistItem(item.id);
 
@@ -1647,7 +1696,7 @@ export class PiPgmService {
       id,
       title,
       kind: "youtube",
-      createdAt: new Date().toISOString(),
+      createdAt: resolveCreatedAt(input),
       steps: [
         {
           stepIndex: 0,
@@ -1670,6 +1719,7 @@ export class PiPgmService {
       }
     };
 
+    applyItemMetadata(item, input);
     this.library.set(item.id, item);
     this.persistItem(item.id);
 
@@ -1695,7 +1745,7 @@ export class PiPgmService {
       mimeType,
       kind: input.kind,
       sizeBytes: buffer.length,
-      createdAt: new Date().toISOString(),
+      createdAt: resolveCreatedAt(input),
       url: assetUrl,
       data: buffer
     };
@@ -1788,6 +1838,7 @@ export class PiPgmService {
     if (type) item.type = type;
     const useAt = parseUseAt(input.useAt, USE_AT_ZONE);
     if (useAt.length > 0) item.useAt = useAt;
+    applyItemMetadata(item, input);
 
     this.library.set(item.id, item);
     this.persistItem(item.id, assetId);
@@ -1805,13 +1856,14 @@ export class PiPgmService {
     const buffer = input.dataBase64 ? Buffer.from(input.dataBase64, "base64") : undefined;
     const assetUrl = `/api/v1/pipgm/assets/${encodeURIComponent(assetId)}`;
 
+    const createdAt = resolveCreatedAt(input);
     this.assets.set(assetId, {
       id: assetId,
       filename: input.filename,
       mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
       kind: "pptx",
       sizeBytes: buffer?.length ?? 0,
-      createdAt: new Date().toISOString(),
+      createdAt,
       url: assetUrl,
       ...(buffer ? { data: buffer } : {})
     });
@@ -1831,10 +1883,11 @@ export class PiPgmService {
       id: itemId,
       title,
       kind: "pptx",
-      createdAt: new Date().toISOString(),
+      createdAt,
       steps,
       pptx: pptxData
     };
+    applyItemMetadata(item, input);
 
     this.library.set(item.id, item);
     this.persistItem(item.id, assetId);
@@ -1977,12 +2030,13 @@ export class PiPgmService {
       id: itemId,
       title: canvaData.title,
       kind: "canva",
-      createdAt: new Date().toISOString(),
+      createdAt: resolveCreatedAt(input),
       steps,
       canva: canvaData
     };
     const useAt = parseUseAt(input.useAt, USE_AT_ZONE);
     if (useAt.length > 0) item.useAt = useAt;
+    applyItemMetadata(item, input);
 
     this.library.set(item.id, item);
     this.persistItem(item.id);

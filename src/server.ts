@@ -415,8 +415,12 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
   );
 
   app.post<{ Body: Record<string, unknown> }>("/api/v1/pipgm/items/canva", async (request, reply) => {
+    const body = request.body ?? {};
+    if (body.tags !== undefined && (!Array.isArray(body.tags) || body.tags.some((t) => typeof t !== "string"))) {
+      return invalid(reply, "INVALID_TAGS", "tags must be an array of strings");
+    }
     try {
-      const item = await service.createOrPushCanvaItem((request.body ?? {}) as never, true);
+      const item = await service.createOrPushCanvaItem(body as never, true);
       if (!item) return invalid(reply, "INVALID_CANVA_DESIGN", "designId or a Canva design URL is required");
       return reply.code(201).send(item);
     } catch (error) {
@@ -1249,6 +1253,8 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
     if (hymnals.length) query.hymnals = hymnals;
     const kinds = list(q.kind);
     if (kinds.length) query.kinds = kinds as LibraryQuery["kinds"] & string[];
+    const tags = [...new Set([...(q.tag ?? "").split(","), ...(q.tags ?? "").split(",")].map((x) => x.trim()).filter(Boolean))];
+    if (tags.length) query.tags = tags;
     if (q.q) query.text = q.q;
     if (q.usedFrom) query.usedFrom = q.usedFrom;
     if (q.usedTo) query.usedTo = q.usedTo;
@@ -1272,12 +1278,17 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
     }
   });
 
-  // Rename an item and/or set its library type (type null = back to the default of its kind).
-  app.patch<{ Params: { itemId: string }; Body: { title?: unknown; type?: unknown; textStyle?: unknown } }>("/api/v1/pipgm/items/:itemId", async (request, reply) => {
+  // Rename an item and/or set its library type, tags, or textStyle (type/tags null = clear).
+  app.patch<{ Params: { itemId: string }; Body: { title?: unknown; type?: unknown; textStyle?: unknown; tags?: unknown } }>("/api/v1/pipgm/items/:itemId", async (request, reply) => {
     const body = request.body ?? {};
     if (body.title !== undefined && typeof body.title !== "string") return invalid(reply, "INVALID_TITLE", "title must be a string");
     if (body.type !== undefined && body.type !== null && typeof body.type !== "string") return invalid(reply, "INVALID_TYPE", "type must be a string or null");
-    if (body.title === undefined && body.type === undefined && body.textStyle === undefined) return invalid(reply, "NOTHING_TO_CHANGE", "give title, type and/or textStyle");
+    if (body.tags !== undefined && body.tags !== null && (!Array.isArray(body.tags) || body.tags.some((t) => typeof t !== "string"))) {
+      return invalid(reply, "INVALID_TAGS", "tags must be an array of strings or null");
+    }
+    if (body.title === undefined && body.type === undefined && body.textStyle === undefined && body.tags === undefined) {
+      return invalid(reply, "NOTHING_TO_CHANGE", "give title, type, tags and/or textStyle");
+    }
     let textStyle: TextStyle | null | undefined;
     if (body.textStyle !== undefined) {
       const parsed = parseTextStyle(body.textStyle);
@@ -1290,6 +1301,7 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
     const result = service.updateItem(request.params.itemId, {
       ...(body.title !== undefined ? { title: body.title as string } : {}),
       ...(body.type !== undefined ? { type: body.type as string | null } : {}),
+      ...(body.tags !== undefined ? { tags: body.tags as string[] | null } : {}),
       ...(textStyle !== undefined ? { textStyle } : {})
     });
     if (result === "ITEM_NOT_FOUND") {
@@ -1451,6 +1463,10 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
       stanzas?: unknown;
       rawText?: unknown;
       type?: unknown;
+      tags?: unknown;
+      creator?: unknown;
+      createdAt?: unknown;
+      datetime?: unknown;
       targetPipelineId?: unknown;
       cueImmediately?: unknown;
     };
@@ -1458,6 +1474,9 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
     const body = request.body ?? {};
     const title = typeof body.title === "string" ? body.title.trim() : "";
     if (!title) return invalid(reply, "TITLE_REQUIRED", "Hymn title is required");
+    if (body.tags !== undefined && (!Array.isArray(body.tags) || body.tags.some((t) => typeof t !== "string"))) {
+      return invalid(reply, "INVALID_TAGS", "tags must be an array of strings");
+    }
     if (body.targetPipelineId !== undefined && !isPipelineId(service, body.targetPipelineId)) {
       return invalid(reply, "INVALID_PIPELINE_ID", "targetPipelineId must be PiPGM1, PiPGM2, or PiPGM3");
     }
@@ -1470,6 +1489,10 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
         : {}),
       ...(typeof body.rawText === "string" ? { rawText: body.rawText } : {}),
       ...(typeof body.type === "string" ? { type: body.type } : {}),
+      ...(Array.isArray(body.tags) ? { tags: body.tags as string[] } : {}),
+      ...(typeof body.creator === "string" ? { creator: body.creator } : {}),
+      ...(typeof body.createdAt === "string" ? { createdAt: body.createdAt } : {}),
+      ...(typeof body.datetime === "string" ? { datetime: body.datetime } : {}),
       ...(typeof body.targetPipelineId === "string" ? { targetPipelineId: body.targetPipelineId as PiPgmPipelineId } : {}),
       ...(typeof body.cueImmediately === "boolean" ? { cueImmediately: body.cueImmediately } : {})
     });
@@ -1484,6 +1507,10 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
       endSeconds?: unknown;
       autoplay?: unknown;
       loop?: unknown;
+      tags?: unknown;
+      creator?: unknown;
+      createdAt?: unknown;
+      datetime?: unknown;
       targetPipelineId?: unknown;
       cueImmediately?: unknown;
     };
@@ -1491,6 +1518,9 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
     const body = request.body ?? {};
     if (typeof body.urlOrId !== "string" || !body.urlOrId.trim()) {
       return invalid(reply, "URL_REQUIRED", "urlOrId (a YouTube URL or 11-character ID) is required");
+    }
+    if (body.tags !== undefined && (!Array.isArray(body.tags) || body.tags.some((t) => typeof t !== "string"))) {
+      return invalid(reply, "INVALID_TAGS", "tags must be an array of strings");
     }
     if (body.targetPipelineId !== undefined && !isPipelineId(service, body.targetPipelineId)) {
       return invalid(reply, "INVALID_PIPELINE_ID", "targetPipelineId must be PiPGM1, PiPGM2, or PiPGM3");
@@ -1502,6 +1532,10 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
       ...(typeof body.endSeconds === "number" ? { endSeconds: body.endSeconds } : {}),
       ...(typeof body.autoplay === "boolean" ? { autoplay: body.autoplay } : {}),
       ...(typeof body.loop === "boolean" ? { loop: body.loop } : {}),
+      ...(Array.isArray(body.tags) ? { tags: body.tags as string[] } : {}),
+      ...(typeof body.creator === "string" ? { creator: body.creator } : {}),
+      ...(typeof body.createdAt === "string" ? { createdAt: body.createdAt } : {}),
+      ...(typeof body.datetime === "string" ? { datetime: body.datetime } : {}),
       ...(typeof body.targetPipelineId === "string" ? { targetPipelineId: body.targetPipelineId as PiPgmPipelineId } : {}),
       ...(typeof body.cueImmediately === "boolean" ? { cueImmediately: body.cueImmediately } : {})
     });
@@ -1526,6 +1560,10 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
       type?: unknown;
       useAt?: unknown;
       recorded?: unknown;
+      tags?: unknown;
+      creator?: unknown;
+      createdAt?: unknown;
+      datetime?: unknown;
     };
   }>("/api/v1/pipgm/items/media", async (request, reply) => {
     const body = request.body ?? {};
@@ -1534,6 +1572,9 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
     }
     const filename = typeof body.filename === "string" ? body.filename.trim() : "";
     if (!filename) return invalid(reply, "FILENAME_REQUIRED", "filename is required");
+    if (body.tags !== undefined && (!Array.isArray(body.tags) || body.tags.some((t) => typeof t !== "string"))) {
+      return invalid(reply, "INVALID_TAGS", "tags must be an array of strings");
+    }
     if (body.targetPipelineId !== undefined && !isPipelineId(service, body.targetPipelineId)) {
       return invalid(reply, "INVALID_PIPELINE_ID", "targetPipelineId must be PiPGM1, PiPGM2, or PiPGM3");
     }
@@ -1567,7 +1608,11 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
         ...(typeof body.cueImmediately === "boolean" ? { cueImmediately: body.cueImmediately } : {}),
         ...(typeof body.type === "string" ? { type: body.type } : {}),
         ...(typeof body.useAt === "string" || (Array.isArray(body.useAt) && body.useAt.every((v) => typeof v === "string")) ? { useAt: body.useAt as string | string[] } : {}),
-        ...(body.recorded === true ? { origin: "recording" as const } : {})
+        ...(body.recorded === true ? { origin: "recording" as const } : {}),
+        ...(Array.isArray(body.tags) ? { tags: body.tags as string[] } : {}),
+        ...(typeof body.creator === "string" ? { creator: body.creator } : {}),
+        ...(typeof body.createdAt === "string" ? { createdAt: body.createdAt } : {}),
+        ...(typeof body.datetime === "string" ? { datetime: body.datetime } : {})
       });
     } catch (error) {
       if (error instanceof UseAtError) return invalid(reply, "INVALID_USE_AT", error.message);
@@ -1583,6 +1628,10 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
       dataBase64?: unknown;
       animateBulletsByDefault?: unknown;
       slides?: unknown;
+      tags?: unknown;
+      creator?: unknown;
+      createdAt?: unknown;
+      datetime?: unknown;
       targetPipelineId?: unknown;
       cueImmediately?: unknown;
     };
@@ -1590,6 +1639,9 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
     const body = request.body ?? {};
     const filename = typeof body.filename === "string" ? body.filename.trim() : "";
     if (!filename) return invalid(reply, "FILENAME_REQUIRED", "filename is required for .pptx upload");
+    if (body.tags !== undefined && (!Array.isArray(body.tags) || body.tags.some((t) => typeof t !== "string"))) {
+      return invalid(reply, "INVALID_TAGS", "tags must be an array of strings");
+    }
     if (body.targetPipelineId !== undefined && !isPipelineId(service, body.targetPipelineId)) {
       return invalid(reply, "INVALID_PIPELINE_ID", "targetPipelineId must be PiPGM1, PiPGM2, or PiPGM3");
     }
@@ -1609,6 +1661,10 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
             }>
           }
         : {}),
+      ...(Array.isArray(body.tags) ? { tags: body.tags as string[] } : {}),
+      ...(typeof body.creator === "string" ? { creator: body.creator } : {}),
+      ...(typeof body.createdAt === "string" ? { createdAt: body.createdAt } : {}),
+      ...(typeof body.datetime === "string" ? { datetime: body.datetime } : {}),
       ...(typeof body.targetPipelineId === "string" ? { targetPipelineId: body.targetPipelineId as PiPgmPipelineId } : {}),
       ...(typeof body.cueImmediately === "boolean" ? { cueImmediately: body.cueImmediately } : {})
     });

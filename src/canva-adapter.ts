@@ -30,6 +30,14 @@ export interface CanvaPluginPushInput {
   orientation?: PiPgmOrientation;
   /** When the presentation is meant to be used (see use-at.ts). */
   useAt?: string | string[];
+  /** Optional tags for organizing and filtering library items. */
+  tags?: string[];
+  /** Optional creator identity (e.g. OIDC email or display name). */
+  creator?: string;
+  /** Optional ISO 8601 save timestamp (defaults to current time). */
+  createdAt?: string;
+  /** Alias for createdAt. */
+  datetime?: string;
 }
 
 export function normalizeCanvaDesign(input: {

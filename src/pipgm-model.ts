@@ -225,6 +225,10 @@ export interface PiPgmItem {
   type?: string;
   /** Font, size, weight and line height of the text on this item (src/fonts.ts). Not set = the default. */
   textStyle?: TextStyle;
+  /** Optional free-form labels for organizing and filtering library items. */
+  tags?: string[];
+  /** Optional identity (e.g. OIDC email or display name) of the user who created/saved the item. */
+  creator?: string;
 }
 
 export type PiPgmMobileSignCode =

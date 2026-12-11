@@ -153,3 +153,67 @@ test("hymnal prefixes filter hymn items; no prefix is the Virsikirja", async () 
     await app.close();
   }
 });
+
+test("tags, creator and datetime/createdAt are normalized, persisted and filterable", async () => {
+  const app = buildPipgmServer();
+  try {
+    const canva = await app.inject({
+      method: "POST",
+      url: "/api/v1/pipgm/items/canva",
+      payload: {
+        designId: "DAG123abc",
+        title: "Messu",
+        tags: ["  messu ", "", "adventti", "messu", "  "],
+        creator: "  pappi@riihimaenseurakunta.fi ",
+        datetime: "2026-12-06T09:30:00Z"
+      }
+    });
+    assert.equal(canva.statusCode, 201);
+    const created = canva.json();
+    assert.deepEqual(created.tags, ["messu", "adventti"]);
+    assert.equal(created.creator, "pappi@riihimaenseurakunta.fi");
+    assert.equal(created.createdAt, "2026-12-06T09:30:00.000Z");
+
+    const img = await app.inject({
+      method: "POST",
+      url: "/api/v1/pipgm/items/media",
+      payload: { kind: "image", filename: "a.png", dataBase64: "AA==", tags: ["adventti"] }
+    });
+    assert.equal(img.statusCode, 201);
+    assert.deepEqual(img.json().tags, ["adventti"]);
+
+    const badTags = await app.inject({
+      method: "POST",
+      url: "/api/v1/pipgm/items/canva",
+      payload: { designId: "DAG123xyz", tags: "not-an-array" }
+    });
+    assert.equal(badTags.statusCode, 422);
+
+    const byTag = (await app.inject({ method: "GET", url: "/api/v1/pipgm/items?tag=MESSU" })).json();
+    assert.equal(byTag.total, 1);
+    assert.equal(byTag.items[0].id, created.id);
+    assert.deepEqual(byTag.tags, [{ tag: "adventti", count: 2 }, { tag: "messu", count: 1 }]);
+
+    const got = (await app.inject({ method: "GET", url: `/api/v1/pipgm/items/${created.id}` })).json();
+    assert.deepEqual(got.tags, ["messu", "adventti"]);
+    assert.equal(got.creator, "pappi@riihimaenseurakunta.fi");
+
+    const patched = await app.inject({
+      method: "PATCH",
+      url: `/api/v1/pipgm/items/${created.id}`,
+      payload: { tags: ["  joulu ", "joulu", ""] }
+    });
+    assert.equal(patched.statusCode, 200);
+    assert.deepEqual(patched.json().tags, ["joulu"]);
+
+    const cleared = await app.inject({
+      method: "PATCH",
+      url: `/api/v1/pipgm/items/${created.id}`,
+      payload: { tags: null }
+    });
+    assert.equal(cleared.statusCode, 200);
+    assert.equal(cleared.json().tags, undefined);
+  } finally {
+    await app.close();
+  }
+});
