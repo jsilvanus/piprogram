@@ -19,6 +19,7 @@ type ControlAction = "next" | "prev" | "gotoStep" | "gotoItem" | "play" | "pause
 
 const USAGE = `Usage: piprogram <command>
 
+  creators erase (--uuid <uuid> | --sub <tunnus-sub> | --canva-user-id <id>)
   pipelines list
   pipelines show <PiPGM1|PiPGM2|PiPGM3>
   pipelines frame <pipelineId> --out <file.png> [--width n] [--height n] [--alpha]
@@ -117,6 +118,23 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     return 0;
   }
   try {
+    if (group === "creators" && action === "erase") {
+      // Erases the link between a creator UUID and a Tunnus subject or Canva user id. Items keep their UUID.
+      const selector = {
+        ...(flag(rest, "--uuid") ? { uuid: flag(rest, "--uuid") } : {}),
+        ...(flag(rest, "--sub") ? { sub: flag(rest, "--sub") } : {}),
+        ...(flag(rest, "--canva-user-id") ? { canvaUserId: flag(rest, "--canva-user-id") } : {})
+      };
+      if (Object.keys(selector).length === 0) throw new Error("give one of --uuid, --sub or --canva-user-id");
+      const res = await fetch(`${OpenAPI.BASE}/api/v1/pipgm/creators/erase`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(io.apiKey ? { Authorization: `Bearer ${io.apiKey}` } : {}) },
+        body: JSON.stringify(selector)
+      });
+      if (!res.ok) throw new Error(`erase failed (${res.status}): ${await res.text()}`);
+      io.out(await res.text());
+      return 0;
+    }
     if (group === "pipelines" && action === "list") {
       const data = await PipelinesService.listPipelines();
       for (const pipeline of data.items) io.out(JSON.stringify(pipeline));

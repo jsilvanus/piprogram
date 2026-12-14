@@ -118,11 +118,18 @@ function resolveCreatedAt(input: { createdAt?: unknown; datetime?: unknown }): s
   return new Date().toISOString();
 }
 
-function applyItemMetadata(item: PiPgmItem, input: { tags?: unknown; creator?: unknown }): void {
+/**
+ * Sets tags and creator on an item. With a `resolveCreator` (the CreatorMap in production) the raw creator
+ * (a Tunnus subject) is replaced by its random UUID; a creator the resolver refuses is dropped, so no name
+ * or email is stored. Without one the raw value is kept, as before.
+ */
+function applyItemMetadata(item: PiPgmItem, input: { tags?: unknown; creator?: unknown }, resolveCreator?: (raw: string) => string | undefined): void {
   const tags = normalizeTags(input.tags);
   if (tags?.length) item.tags = tags;
   const creator = normalizeCreator(input.creator);
-  if (creator) item.creator = creator;
+  if (!creator) return;
+  const stored = resolveCreator ? resolveCreator(creator) : creator;
+  if (stored) item.creator = stored;
 }
 
 export interface CreateHymnItemInput {
@@ -206,6 +213,8 @@ export interface CreatePptxItemInput {
 }
 
 export interface PiPgmServiceOptions {
+  /** Maps a creator (a Tunnus subject) to the random UUID stored on items; see CreatorMap. */
+  creatorUuid?: ((raw: string) => string | undefined) | undefined;
   eventBroker?: PiMatrixEventBroker | undefined;
   canvaConfig?: CanvaConnectConfig | undefined;
   piswitchUrl?: string | undefined;
@@ -308,6 +317,7 @@ export const LIBRARY_ZONE = USE_AT_ZONE;
 export class PiPgmService {
   private readonly pipelines = new Map<PiPgmPipelineId, PipelineInternalState>();
   private readonly library = new Map<string, PiPgmItem>();
+  private readonly creatorUuid: ((raw: string) => string | undefined) | undefined;
   private readonly assets = new Map<string, PiPgmAsset>();
   private readonly eventBroker?: PiMatrixEventBroker | undefined;
   private readonly canvaConfig: CanvaConnectConfig;
@@ -349,6 +359,7 @@ export class PiPgmService {
   constructor(options: PiPgmServiceOptions = {}) {
     this.eventBroker = options.eventBroker;
     this.libraryStore = options.libraryStore;
+    this.creatorUuid = options.creatorUuid;
     this.canvaRetentionDays = Math.max(0, options.canvaRetentionDays ?? numberFromEnv("PIPGM_CANVA_RETENTION_DAYS") ?? 60);
     this.canvaConfig = options.canvaConfig ?? {};
     this.frameRenderer = options.frameRenderer;
@@ -750,6 +761,13 @@ export class PiPgmService {
     // Hymns are never cleaned up after use, whatever the retention setting says.
     if (item.kind !== "canva" || this.canvaRetentionDays <= 0) return undefined;
     return new Date(this.now() + this.canvaRetentionDays * 86_400_000).toISOString();
+  }
+
+  /** Every creator UUID that an item still refers to (the CreatorMap keeps only these). */
+  referencedCreators(): Set<string> {
+    const out = new Set<string>();
+    for (const item of this.library.values()) if (item.creator) out.add(item.creator);
+    return out;
   }
 
   async deleteLibraryItem(itemId: string): Promise<boolean> {
@@ -1670,7 +1688,7 @@ export class PiPgmService {
 
     const hymnType = normalizeLibraryType(input.type);
     if (hymnType) item.type = hymnType;
-    applyItemMetadata(item, input);
+    applyItemMetadata(item, input, this.creatorUuid);
     this.library.set(item.id, item);
     this.persistItem(item.id);
 
@@ -1719,7 +1737,7 @@ export class PiPgmService {
       }
     };
 
-    applyItemMetadata(item, input);
+    applyItemMetadata(item, input, this.creatorUuid);
     this.library.set(item.id, item);
     this.persistItem(item.id);
 
@@ -1838,7 +1856,7 @@ export class PiPgmService {
     if (type) item.type = type;
     const useAt = parseUseAt(input.useAt, USE_AT_ZONE);
     if (useAt.length > 0) item.useAt = useAt;
-    applyItemMetadata(item, input);
+    applyItemMetadata(item, input, this.creatorUuid);
 
     this.library.set(item.id, item);
     this.persistItem(item.id, assetId);
@@ -1887,7 +1905,7 @@ export class PiPgmService {
       steps,
       pptx: pptxData
     };
-    applyItemMetadata(item, input);
+    applyItemMetadata(item, input, this.creatorUuid);
 
     this.library.set(item.id, item);
     this.persistItem(item.id, assetId);
@@ -2036,7 +2054,7 @@ export class PiPgmService {
     };
     const useAt = parseUseAt(input.useAt, USE_AT_ZONE);
     if (useAt.length > 0) item.useAt = useAt;
-    applyItemMetadata(item, input);
+    applyItemMetadata(item, input, this.creatorUuid);
 
     this.library.set(item.id, item);
     this.persistItem(item.id);
