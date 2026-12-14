@@ -7,6 +7,7 @@ import { buildPipgmServer } from "./server.js";
 import { ffmpegAudioNormaliser } from "./audio-upload.js";
 import { parseLocalAudioDevices } from "./local-audio.js";
 import { createEncoderSelector, type EncoderSetting } from "./encoder.js";
+import { simerRegistrationFromEnv, startSimerRegistration } from "./simer-register.js";
 
 /** Starts the PiPGM HTTP API. Reads PIPGM_PORT (default 3200), PIPGM_HOST (default 127.0.0.1) and PIPGM_API_KEY. */
 async function main(): Promise<void> {
@@ -92,6 +93,10 @@ async function main(): Promise<void> {
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
   await app.listen({ host, port });
+
+  // Self-registration with the media relay (Simer), so the program Pi shows in Tunnus discovery.
+  const simer = simerRegistrationFromEnv(process.env, "program");
+  if (simer) startSimerRegistration(simer, app.log);
 
   // Creator reconciliation against Tunnus (step 5): needs the lookup client and its token endpoint.
   const reconcileEnv = {
