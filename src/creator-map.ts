@@ -6,7 +6,8 @@
 // least one item refers to its UUID (see pruneUnreferenced).
 
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 
 export interface CreatorMapping {
   /** Pseudonymous id stored on library items as `creator`. */
@@ -95,6 +96,7 @@ export class CreatorMap {
   }
 
   private save(): void {
+    mkdirSync(dirname(this.path), { recursive: true });
     const tmp = `${this.path}.tmp`;
     writeFileSync(tmp, JSON.stringify({ mappings: this.rows }, null, 2), "utf8");
     renameSync(tmp, this.path);
