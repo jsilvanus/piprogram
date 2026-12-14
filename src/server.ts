@@ -7,6 +7,7 @@
  * needs `Authorization: Bearer <key>` or `x-api-key`. Reads stay open, as in pimatrix.
  */
 
+import { CreatorMap } from "./creator-map.js";
 import { UseAtError } from "./use-at.js";
 import { UsedOnError } from "./used-on.js";
 import { createReadStream } from "node:fs";
@@ -40,6 +41,8 @@ import { RuntimeSettingsFile } from "./runtime-settings.js";
 import { ffmpegAudioToPcm } from "./feed-audio.js";
 
 export interface PipgmServerOptions extends PiPgmServiceOptions {
+  /** The Pi-side creator map (uuid to Tunnus subject). Without it items keep the raw creator. */
+  creatorMap?: CreatorMap | undefined;
   /** Where uploaded fonts are kept (default: memory). */
   fontStore?: BlobStore | undefined;
   /** The known hymnals (prefix and name); default VK and LV. A hymn number may carry any prefix, known or not. */
@@ -245,7 +248,14 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
   const baseFrameRenderer = options.frameRenderer ?? createChromiumFrameRenderer();
   const renderFrame: PipgmFrameRenderer = (request) =>
     baseFrameRenderer({ ...request, html: request.html.replace(/<head>/i, `<head>\n  <base href="${selfUrl}/">`) });
-  const service = options.service ?? new PiPgmService({ frameRenderer: renderFrame, ...options });
+  const creatorMap = options.creatorMap;
+  const service =
+    options.service ??
+    new PiPgmService({
+      frameRenderer: renderFrame,
+      ...options,
+      ...(creatorMap && !options.creatorUuid ? { creatorUuid: (raw: string) => creatorMap.identify({ sub: raw }) } : {})
+    });
   const app = Fastify({
     logger: options.logger ?? false,
     bodyLimit: 50 * 1024 * 1024 // direct .pptx, video and image uploads (base64 JSON)
@@ -405,7 +415,44 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
       });
     }
     void steps.remove(request.params.itemId);
+    creatorMap?.pruneUnreferenced(service.referencedCreators());
     return reply.code(204).send();
+  });
+
+  // ---- Creator erasure and Tunnus subject events --------------------------------
+  // Items keep only a random creator UUID. Erasing a mapping leaves the items in place, and their UUID
+  // then points at nobody. Called by the operator (CLI) or by pigateway relaying Tunnus events.
+  const eraseCreator = (selector: { uuid?: unknown; sub?: unknown; canvaUserId?: unknown }): number => {
+    if (!creatorMap) return 0;
+    const pick = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+    return creatorMap.erase({ uuid: pick(selector.uuid), sub: pick(selector.sub), canvaUserId: pick(selector.canvaUserId) });
+  };
+
+  app.post<{ Body: { uuid?: unknown; sub?: unknown; canvaUserId?: unknown } }>("/api/v1/pipgm/creators/erase", async (request, reply) => {
+    const body = request.body ?? {};
+    if (!creatorMap) return reply.code(404).send({ error: { code: "CREATOR_MAP_OFF", message: "No creator map is configured" } });
+    if (![body.uuid, body.sub, body.canvaUserId].some((v) => typeof v === "string" && v.trim())) {
+      return invalid(reply, "SELECTOR_REQUIRED", "Give a uuid, a sub or a canvaUserId");
+    }
+    const removed = eraseCreator(body);
+    return reply.code(200).send({ removed });
+  });
+
+  app.post<{ Body: { event?: unknown; sub?: unknown; reason?: unknown } }>("/api/v1/tunnus/events", async (request, reply) => {
+    const body = request.body ?? {};
+    const event = typeof body.event === "string" ? body.event : "";
+    const sub = typeof body.sub === "string" ? body.sub.trim() : "";
+    if (!sub || !["user.deleted", "user.disabled", "user.enabled"].includes(event)) {
+      return invalid(reply, "INVALID_EVENT", "Expected a Tunnus event (user.deleted, user.disabled or user.enabled) with a sub");
+    }
+    // Only deletion removes the mapping. Disable and enable are logged and nothing else is done.
+    if (event !== "user.deleted") {
+      app.log.info({ event }, "tunnus subject event noted");
+      return reply.code(202).send({ handled: "logged" });
+    }
+    const removed = eraseCreator({ sub });
+    app.log.info({ event, removed }, "tunnus subject deleted: creator mapping removed");
+    return reply.code(202).send({ handled: "erased", removed });
   });
 
   // ---- Canva export packages ----------------------------------------------------

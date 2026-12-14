@@ -1,3 +1,4 @@
+import { CreatorMap } from "./creator-map.js";
 import { parseHymnals } from "./hymnals.js";
 import { join } from "node:path";
 import { LibraryPersistence, PiStorageBlobStore } from "./library-store.js";
@@ -59,6 +60,8 @@ async function main(): Promise<void> {
     ...(libraryStore ? { libraryStore } : {}),
     ...(blobStore ? { stepStore: blobStore, playlistStore: blobStore, fontStore: blobStore } : {}),
     apiKey,
+    // Creator UUID map (Tunnus subject to a random id), kept on the Pi. PIPGM_CREATOR_MAP sets the file.
+    creatorMap: new CreatorMap(process.env.PIPGM_CREATOR_MAP?.trim() || join(process.cwd(), "data", "creator-map.json")),
     // PIPGM_HYMNALS: "VK=Virsikirja,LV=Lasten virsi" or a JSON array of {prefix, name}.
     hymnals: parseHymnals(process.env.PIPGM_HYMNALS),
     logger: true,
