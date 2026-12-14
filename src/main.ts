@@ -1,3 +1,4 @@
+import { reconcileCreators } from "./creator-reconcile.js";
 import { CreatorMap } from "./creator-map.js";
 import { parseHymnals } from "./hymnals.js";
 import { join } from "node:path";
@@ -56,12 +57,13 @@ async function main(): Promise<void> {
   // seed the first start. The probe of `ffmpeg -encoders` (auto, Linux only) runs when publishing is first switched on.
   const encoderProvider = () => createEncoderSelector({ setting: encoder, ffmpeg: ffmpegBin, fallbackEnabled: fallbackEnv !== "off" });
   const localDevices = parseLocalAudioDevices(process.env.PIPGM_LOCAL_AUDIO_DEVICES);
+  const creatorMap = new CreatorMap(process.env.PIPGM_CREATOR_MAP?.trim() || join(process.cwd(), "data", "creator-map.json"));
   const app = buildPipgmServer({
     ...(libraryStore ? { libraryStore } : {}),
     ...(blobStore ? { stepStore: blobStore, playlistStore: blobStore, fontStore: blobStore } : {}),
     apiKey,
     // Creator UUID map (Tunnus subject to a random id), kept on the Pi. PIPGM_CREATOR_MAP sets the file.
-    creatorMap: new CreatorMap(process.env.PIPGM_CREATOR_MAP?.trim() || join(process.cwd(), "data", "creator-map.json")),
+    creatorMap,
     // PIPGM_HYMNALS: "VK=Virsikirja,LV=Lasten virsi" or a JSON array of {prefix, name}.
     hymnals: parseHymnals(process.env.PIPGM_HYMNALS),
     logger: true,
@@ -90,6 +92,24 @@ async function main(): Promise<void> {
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
   await app.listen({ host, port });
+
+  // Creator reconciliation against Tunnus (step 5): needs the lookup client and its token endpoint.
+  const reconcileEnv = {
+    tokenUrl: process.env.PIPGM_TUNNUS_TOKEN_URL?.trim(),
+    lookupUrl: process.env.PIPGM_TUNNUS_LOOKUP_URL?.trim(),
+    clientId: process.env.PIPGM_TUNNUS_LOOKUP_CLIENT_ID?.trim(),
+    clientSecret: process.env.PIPGM_TUNNUS_LOOKUP_CLIENT_SECRET?.trim(),
+    resource: process.env.PIPGM_TUNNUS_LOOKUP_RESOURCE?.trim(),
+  };
+  if (Object.values(reconcileEnv).every(Boolean)) {
+    const minutes = Number(process.env.PIPGM_CREATOR_RECONCILE_MINUTES ?? 1440) || 1440;
+    const run = () =>
+      reconcileCreators(creatorMap, { tokenUrl: reconcileEnv.tokenUrl!, lookupUrl: reconcileEnv.lookupUrl!, clientId: reconcileEnv.clientId!, clientSecret: reconcileEnv.clientSecret!, resource: reconcileEnv.resource!, ratePerMinute: Number(process.env.PIPGM_TUNNUS_LOOKUP_RATE_PER_MINUTE ?? 60) || 60 })
+        .then((r) => app.log.info({ checked: r.checked, unlinked: r.unlinked, rateLimited: r.rateLimited }, "creator reconciliation done"))
+        .catch((err: unknown) => app.log.warn({ err: err instanceof Error ? err.message : String(err) }, "creator reconciliation failed"));
+    void run();
+    setInterval(() => void run(), minutes * 60_000).unref();
+  }
 }
 
 main().catch((error: unknown) => {
