@@ -21,7 +21,12 @@ import {
   buildHymnSteps,
   buildSlideFeed,
   extractYouTubeVideoId,
+  getResolutionForAspect,
   getResolutionForOrientation,
+  aspectForOrientation,
+  isPiPgmAspect,
+  orientationForAspect,
+  type PiPgmAspect,
   parseHymnStanzasFromText,
   pipgmPipelineDefinitions,
   type CanvaRenderMode,
@@ -55,6 +60,7 @@ interface PipelineInternalState {
   label: string;
   hidden: boolean;
   orientation: PiPgmOrientation;
+  aspect: PiPgmAspect;
   fadeToBlack: boolean;
   fadeDurationMs: number;
   /** Chroma key colour (#rrggbb) that fills the stage background and transparent areas; null = normal background. */
@@ -404,6 +410,7 @@ export class PiPgmService {
         label: def.label,
         hidden: def.defaultHidden,
         orientation: def.defaultOrientation,
+        aspect: aspectForOrientation(def.defaultOrientation, "9:16"),
         fadeToBlack: false,
         fadeDurationMs: 500,
         keyColor: null,
@@ -805,6 +812,7 @@ export class PiPgmService {
       label: base.label,
       hidden: false,
       orientation,
+      aspect: orientation === "landscape" ? "16:9" : "9:16",
       fadeToBlack: false,
       keyColor: null,
       fadeDurationMs: 0,
@@ -833,6 +841,7 @@ export class PiPgmService {
     pipelineId: string,
     patch: {
       orientation?: PiPgmOrientation;
+      aspect?: PiPgmAspect;
       hidden?: boolean;
       linked?: boolean;
       fadeDurationMs?: number;
@@ -842,8 +851,14 @@ export class PiPgmService {
     const state = this.pipelines.get(pipelineId as PiPgmPipelineId);
     if (!state) return undefined;
 
-    if (patch.orientation !== undefined) {
+    if (patch.aspect !== undefined) {
+      state.aspect = patch.aspect;
+      state.orientation = orientationForAspect(patch.aspect);
+      this.saveFeedSettings();
+    } else if (patch.orientation !== undefined) {
+      state.aspect = aspectForOrientation(patch.orientation, state.aspect);
       state.orientation = patch.orientation;
+      this.saveFeedSettings();
     }
     if (patch.hidden !== undefined) {
       state.hidden = patch.hidden;
@@ -1168,8 +1183,13 @@ export class PiPgmService {
   private loadFeedSettings(): void {
     if (!this.feedSettingsPath || !existsSync(this.feedSettingsPath)) return;
     try {
-      const data = JSON.parse(readFileSync(this.feedSettingsPath, "utf8")) as Record<string, { keyColor?: unknown }>;
+      const data = JSON.parse(readFileSync(this.feedSettingsPath, "utf8")) as Record<string, { keyColor?: unknown; aspect?: unknown }>;
       for (const state of this.pipelines.values()) {
+        const stored = data[state.id]?.aspect;
+        if (isPiPgmAspect(stored)) {
+          state.aspect = stored;
+          state.orientation = orientationForAspect(stored);
+        }
         const key = data[state.id]?.keyColor;
         if (typeof key === "string") {
           try {
@@ -1186,8 +1206,8 @@ export class PiPgmService {
 
   private saveFeedSettings(): void {
     if (!this.feedSettingsPath) return;
-    const data: Record<string, { keyColor: string | null }> = {};
-    for (const state of this.pipelines.values()) data[state.id] = { keyColor: state.keyColor };
+    const data: Record<string, { keyColor: string | null; aspect: PiPgmAspect }> = {};
+    for (const state of this.pipelines.values()) data[state.id] = { keyColor: state.keyColor, aspect: state.aspect };
     try {
       writeFileSync(this.feedSettingsPath, JSON.stringify(data, null, 2), "utf8");
     } catch {
@@ -2249,7 +2269,8 @@ export class PiPgmService {
       label: state.label,
       hidden: state.hidden,
       orientation: state.orientation,
-      resolution: getResolutionForOrientation(state.orientation),
+      aspect: state.aspect,
+      resolution: getResolutionForAspect(state.aspect),
       state: pipelineState,
       fadeToBlack: state.fadeToBlack,
       fadeDurationMs: state.fadeDurationMs,
@@ -2275,7 +2296,7 @@ export class PiPgmService {
       nextStepDetail,
       playbackState: state.playbackState,
       stageUrl: `/pipgm/${encodeURIComponent(state.id)}/stage`,
-      slideFeed: buildSlideFeed(state.id, getResolutionForOrientation(state.orientation), totalSteps > 0),
+      slideFeed: buildSlideFeed(state.id, getResolutionForAspect(state.aspect), totalSteps > 0),
       mobileAlert: this.buildMobileAlert(state, activeItem, currentStepDetail),
       stream: { ...state.stream },
       playlist: state.playlist.map((item) => structuredClone(item))

@@ -16,11 +16,13 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import { LIBRARY_ZONE, MAX_AUDIO_ARM_SECONDS, PiPgmService, type PiPgmServiceOptions } from "./pipgm-service.js";
 import type {
   PiPgmAsset,
+  PiPgmAspect,
   PiPgmControlAction,
   PiPgmOrientation,
   PiPgmPipelineId,
   PptxAnimationEffect
 } from "./pipgm-model.js";
+import { isPiPgmAspect } from "./pipgm-model.js";
 import { renderPiPgmStageHtml } from "./stage-html.js";
 import { createChromiumFrameRenderer, FrameRendererUnavailableError, type PipgmFrameRenderer } from "./frame.js";
 import { CanvaPackages, imageTypeOf, numberPages } from "./canva-package.js";
@@ -797,12 +799,15 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
 
   app.put<{
     Params: { pipelineId: string };
-    Body: { orientation?: unknown; hidden?: unknown; linked?: unknown; fadeDurationMs?: unknown; keyColor?: unknown };
+    Body: { orientation?: unknown; aspect?: unknown; hidden?: unknown; linked?: unknown; fadeDurationMs?: unknown; keyColor?: unknown };
   }>("/api/v1/pipgm/pipelines/:pipelineId/config", async (request, reply) => {
     if (!service.isValidPipelineId(request.params.pipelineId)) return notFound(reply, request.params.pipelineId);
     const body = request.body ?? {};
     if (body.orientation !== undefined && body.orientation !== "landscape" && body.orientation !== "portrait") {
       return invalid(reply, "INVALID_ORIENTATION", "orientation must be 'landscape' or 'portrait'");
+    }
+    if (body.aspect !== undefined && !isPiPgmAspect(body.aspect)) {
+      return invalid(reply, "INVALID_ASPECT", "aspect must be '16:9', '9:16' or '10:16'");
     }
     if (body.hidden !== undefined && typeof body.hidden !== "boolean") {
       return invalid(reply, "INVALID_HIDDEN", "hidden must be a boolean");
@@ -825,6 +830,7 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
     const updated = service.updatePipelineConfig(request.params.pipelineId, {
       ...(body.keyColor !== undefined ? { keyColor: body.keyColor as string | null } : {}),
       ...(body.orientation !== undefined ? { orientation: body.orientation as PiPgmOrientation } : {}),
+      ...(body.aspect !== undefined ? { aspect: body.aspect as PiPgmAspect } : {}),
       ...(body.hidden !== undefined ? { hidden: body.hidden as boolean } : {}),
       ...(body.linked !== undefined ? { linked: body.linked as boolean } : {}),
       ...(body.fadeDurationMs !== undefined ? { fadeDurationMs: body.fadeDurationMs as number } : {})

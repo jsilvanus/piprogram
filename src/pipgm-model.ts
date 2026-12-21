@@ -33,6 +33,33 @@ export function getResolutionForOrientation(orientation: PiPgmOrientation): PiPg
 }
 
 /**
+ * The shape of a pipeline's picture. `16:9` is landscape, `9:16` is the portrait default, and `10:16`
+ * is the projectors' portrait preset (1200x1920). Orientation is derived from it.
+ */
+export const PIPGM_ASPECTS = ["16:9", "9:16", "10:16"] as const;
+export type PiPgmAspect = typeof PIPGM_ASPECTS[number];
+
+export function isPiPgmAspect(value: unknown): value is PiPgmAspect {
+  return typeof value === "string" && (PIPGM_ASPECTS as readonly string[]).includes(value);
+}
+
+export function getResolutionForAspect(aspect: PiPgmAspect): PiPgmResolution {
+  if (aspect === "16:9") return { width: 1920, height: 1080 };
+  if (aspect === "10:16") return { width: 1200, height: 1920 };
+  return { width: 1080, height: 1920 };
+}
+
+export function orientationForAspect(aspect: PiPgmAspect): PiPgmOrientation {
+  return aspect === "16:9" ? "landscape" : "portrait";
+}
+
+/** The aspect a pipeline gets when its orientation is set without one: 10:16 is kept while portrait. */
+export function aspectForOrientation(orientation: PiPgmOrientation, current: PiPgmAspect): PiPgmAspect {
+  if (orientation === "landscape") return "16:9";
+  return current === "10:16" ? "10:16" : "9:16";
+}
+
+/**
  * Where the current slide can be read as a PNG (the frame route), and its real size.
  * `aspect` is reduced from the real frame size, so a portrait pipeline is "9:16" (1080x1920),
  * not the projectors' 10:16 preset.
@@ -265,6 +292,7 @@ export interface PiPgmPipelineSnapshot {
   label: string;
   hidden: boolean;
   orientation: PiPgmOrientation;
+  aspect: PiPgmAspect;
   resolution: PiPgmResolution;
   state: PiPgmPipelineState;
   fadeToBlack: boolean;
