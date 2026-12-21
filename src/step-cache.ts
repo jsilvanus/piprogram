@@ -74,6 +74,21 @@ export function isSupportedImageBuffer(bytes: Buffer): boolean {
   return false;
 }
 
+/** Width and height from a PNG's IHDR chunk, or null when the bytes are not a PNG. */
+export function pngSize(bytes: Buffer): { width: number; height: number } | null {
+  if (!isPngBuffer(bytes) || bytes.length < 24) return null;
+  return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+}
+
+/**
+ * False only when the picture is a PNG of another size (e.g. a 9:16 picture for a 10:16 feed). Bytes whose
+ * size cannot be read are not judged here: the renderer always makes PNGs, so they only come from tests or stores.
+ */
+export function pictureFits(png: Buffer, resolution: { width: number; height: number }): boolean {
+  const size = pngSize(png);
+  return size === null || (size.width === resolution.width && size.height === resolution.height);
+}
+
 export function makeEven(value: number): number {
   return Math.round(value / 2) * 2;
 }
@@ -423,9 +438,14 @@ export class StepImages {
   }
 
   /** The picture of the step on air in a snapshot, if it was prepared. */
+  /**
+   * The prepared picture of the step on air, only when it is the size this pipeline shows. A 9:16
+   * picture on a 10:16 feed is a miss, so the caller renders the slide at the feed's own shape.
+   */
   async lookup(snapshot: PiPgmPipelineSnapshot): Promise<Buffer | null> {
     if (!snapshot.activeItemId) return null;
-    return this.image(snapshot.activeItemId, snapshot.currentStep, snapshot.orientation);
+    const png = await this.image(snapshot.activeItemId, snapshot.currentStep, snapshot.orientation);
+    return png && pictureFits(png, snapshot.resolution) ? png : null;
   }
 
   /** Looks up a pre-rendered variant for the active step in a snapshot. */
@@ -469,6 +489,8 @@ export class StepImages {
   async remember(snapshot: PiPgmPipelineSnapshot, png: Buffer): Promise<void> {
     const item = snapshot.activeItemId ? this.options.getItem(snapshot.activeItemId) : undefined;
     if (!item || !STILL_KINDS.has(item.kind)) return;
+    // Only the standard size of the orientation is stored: a 10:16 render is not the 9:16 picture, and would be served as one.
+    if (!pictureFits(png, getResolutionForOrientation(snapshot.orientation))) return;
     try {
       await this.save(item, snapshot.orientation, snapshot.currentStep, png);
     } catch {
