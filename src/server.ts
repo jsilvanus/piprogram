@@ -295,6 +295,10 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
     thumbnailer: options.thumbnailer ?? ffmpegThumbnailer(options.publish?.ffmpeg)
   });
   service.setStepImages(steps);
+  // A 10:16 feed prepares its slides' 10:16 pictures as soon as slides are on it or it switches to 10:16.
+  service.setShapeListener((pipelineId) => {
+    for (const entry of service.getPipeline(pipelineId)?.playlist ?? []) steps.prepareNative(entry.id);
+  });
 
   const fonts = new FontRegistry(options.fontStore ?? new MemoryBlobStore());
   void fonts.load().catch(() => undefined);
