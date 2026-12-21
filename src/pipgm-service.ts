@@ -330,6 +330,7 @@ export class PiPgmService {
   private readonly piswitchClient?: PiSwitchClient | undefined;
   private readonly autoSyncPiswitch: boolean;
   private readonly frameRenderer?: PipgmFrameRenderer | undefined;
+  private shapeListener?: ((pipelineId: PiPgmPipelineId) => void) | undefined;
   private stepImages?: StepImages | undefined;
   private readonly ttsEngine: TtsEngine | undefined;
   private readonly audioNormaliser: AudioNormaliser | undefined;
@@ -515,7 +516,18 @@ export class PiPgmService {
   }
 
   /** Marks a feed's playlist as changed; it is written to the store (ids only) once the stored ones have been read. */
+  /** Called when a 10:16 feed gets slides or switches to 10:16, so its pictures can be prepared ahead. */
+  private notifyShape(pipelineId: PiPgmPipelineId): void {
+    const state = this.pipelines.get(pipelineId);
+    if (state?.aspect === "10:16") this.shapeListener?.(pipelineId);
+  }
+
+  setShapeListener(listener: (pipelineId: PiPgmPipelineId) => void): void {
+    this.shapeListener = listener;
+  }
+
   private persistLivePlaylist(pipelineId: PiPgmPipelineId): void {
+    this.notifyShape(pipelineId);
     if (!this.libraryStore) return;
     this.liveDirty.add(pipelineId);
     if (this.liveRestored) void this.flushLivePlaylists();
@@ -802,7 +814,7 @@ export class PiPgmService {
    * A pipeline snapshot that shows one step of a library item, built on the side: no real pipeline
    * changes. Used to render step pictures ahead of time. Null for an unknown item or step.
    */
-  snapshotForStep(itemId: string, step: number, orientation: PiPgmOrientation): PiPgmPipelineSnapshot | null {
+  snapshotForStep(itemId: string, step: number, orientation: PiPgmOrientation, aspect?: PiPgmAspect): PiPgmPipelineSnapshot | null {
     const item = this.library.get(itemId);
     const base = this.pipelines.get("PiPGM1");
     if (!item || !item.steps[step] || !base) return null;
@@ -812,7 +824,7 @@ export class PiPgmService {
       label: base.label,
       hidden: false,
       orientation,
-      aspect: orientation === "landscape" ? "16:9" : "9:16",
+      aspect: aspect ?? (orientation === "landscape" ? "16:9" : "9:16"),
       fadeToBlack: false,
       keyColor: null,
       fadeDurationMs: 0,
@@ -855,6 +867,7 @@ export class PiPgmService {
       state.aspect = patch.aspect;
       state.orientation = orientationForAspect(patch.aspect);
       this.saveFeedSettings();
+      this.notifyShape(state.id);
     } else if (patch.orientation !== undefined) {
       state.aspect = aspectForOrientation(patch.orientation, state.aspect);
       state.orientation = patch.orientation;

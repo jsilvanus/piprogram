@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BlobStore } from "./library-store.js";
 import type { PipgmFrameRenderer } from "./frame.js";
+import type { PiPgmAspect } from "./pipgm-model.js";
 import { getResolutionForOrientation, type PiPgmItem, type PiPgmOrientation, type PiPgmPipelineSnapshot } from "./pipgm-model.js";
 import { renderPiPgmStageHtml } from "./stage-html.js";
 import { resolveTextStyle } from "./fonts.js";
@@ -379,11 +380,16 @@ export interface StepInfo {
 
 export type PrepareState = { state: "idle" | "running" | "done" | "failed"; done: number; total: number; error: string | null };
 
+/** Pause between steps of a background render, so running feeds keep their frames on a busy Pi. */
+const LOW_PRIORITY_PAUSE_MS = 300;
+/** Store folder of pictures rendered natively at 10:16 (1200x1920), not derived from the 9:16 one. */
+const NATIVE_1016_FOLDER = "native-10-16";
+
 export interface StepImagesOptions {
   store: BlobStore;
   renderFrame: PipgmFrameRenderer;
   /** A pipeline snapshot showing the given step of the item, without touching a real pipeline. */
-  snapshotForStep: (itemId: string, step: number, orientation: PiPgmOrientation) => PiPgmPipelineSnapshot | null;
+  snapshotForStep: (itemId: string, step: number, orientation: PiPgmOrientation, aspect?: PiPgmAspect) => PiPgmPipelineSnapshot | null;
   getItem: (itemId: string) => PiPgmItem | undefined;
   /** Reads raw uploaded/exported asset bytes for static image and Canva slides (bypasses Chromium). */
   getAssetBytes?: ((assetId: string) => Promise<Buffer | null>) | undefined;
@@ -444,6 +450,10 @@ export class StepImages {
    */
   async lookup(snapshot: PiPgmPipelineSnapshot): Promise<Buffer | null> {
     if (!snapshot.activeItemId) return null;
+    if (snapshot.aspect === "10:16") {
+      const native = await this.readNative(snapshot.activeItemId, snapshot.currentStep);
+      return native && pictureFits(native, snapshot.resolution) ? native : null;
+    }
     const png = await this.image(snapshot.activeItemId, snapshot.currentStep, snapshot.orientation);
     return png && pictureFits(png, snapshot.resolution) ? png : null;
   }
@@ -489,6 +499,11 @@ export class StepImages {
   async remember(snapshot: PiPgmPipelineSnapshot, png: Buffer): Promise<void> {
     const item = snapshot.activeItemId ? this.options.getItem(snapshot.activeItemId) : undefined;
     if (!item || !STILL_KINDS.has(item.kind)) return;
+    if (snapshot.aspect === "10:16") {
+      // A 10:16 feed keeps its own render; it is never stored as the 9:16 picture.
+      if (pictureFits(png, snapshot.resolution)) await this.writeNative(item, snapshot.currentStep, png).catch(() => undefined);
+      return;
+    }
     // Only the standard size of the orientation is stored: a 10:16 render is not the 9:16 picture, and would be served as one.
     if (!pictureFits(png, getResolutionForOrientation(snapshot.orientation))) return;
     try {
@@ -547,6 +562,67 @@ export class StepImages {
 
   status(itemId: string, orientation: PiPgmOrientation): PrepareState {
     return this.jobs.get(`${itemId}|${orientation}`) ?? { state: "idle", done: 0, total: 0, error: null };
+  }
+
+  private nativeKey(item: PiPgmItem, step: number): string {
+    return `${this.prefix}/${item.id}/${itemVersion(item, "10:16")}/${NATIVE_1016_FOLDER}/${step}.png`;
+  }
+
+  private async readNative(itemId: string, step: number): Promise<Buffer | null> {
+    const item = this.options.getItem(itemId);
+    if (!item || !STILL_KINDS.has(item.kind) || !item.steps[step]) return null;
+    try {
+      return await this.store.get(this.nativeKey(item, step));
+    } catch {
+      return null;
+    }
+  }
+
+  private async writeNative(item: PiPgmItem, step: number, png: Buffer): Promise<void> {
+    const meta = item.useAt?.length ? { useAt: item.useAt } : {};
+    await this.store.put(this.nativeKey(item, step), png, { contentType: "image/png", ...meta });
+  }
+
+  /**
+   * Renders the 10:16 picture (1200x1920) of every step that has none yet, one at a time with a pause between
+   * steps. Called when slides are put on a 10:16 feed, so a cue does not wait for Chromium. Poll status("itemId|10:16").
+   */
+  prepareNative(itemId: string): PrepareState | "ITEM_NOT_FOUND" | "NOT_STILL_ITEM" {
+    const item = this.options.getItem(itemId);
+    if (!item) return "ITEM_NOT_FOUND";
+    if (!STILL_KINDS.has(item.kind)) return "NOT_STILL_ITEM";
+    const id = `${itemId}|10:16`;
+    const running = this.jobs.get(id);
+    if (running?.state === "running") return running;
+    const job: PrepareState = { state: "running", done: 0, total: item.steps.length, error: null };
+    this.jobs.set(id, job);
+    void this.runNative(item, job);
+    return job;
+  }
+
+  private async runNative(item: PiPgmItem, job: PrepareState): Promise<void> {
+    try {
+      for (let step = 0; step < item.steps.length; step += 1) {
+        if (!(await this.readNative(item.id, step))) {
+          const snapshot = this.options.snapshotForStep(item.id, step, "portrait", "10:16");
+          if (snapshot) {
+            const png = await this.options.renderFrame({
+              html: renderPiPgmStageHtml(snapshot, { transparent: false, silent: true }),
+              width: snapshot.resolution.width,
+              height: snapshot.resolution.height,
+              transparent: false
+            });
+            if (isPngBuffer(png) && pictureFits(png, snapshot.resolution)) await this.writeNative(item, step, png);
+          }
+          await new Promise((resolve) => setTimeout(resolve, LOW_PRIORITY_PAUSE_MS));
+        }
+        job.done = step + 1;
+      }
+      job.state = "done";
+    } catch (error) {
+      job.state = "failed";
+      job.error = error instanceof Error ? error.message : String(error);
+    }
   }
 
   /**
