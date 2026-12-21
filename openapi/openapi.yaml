@@ -143,6 +143,11 @@ paths:
                 orientation:
                   type: string
                   enum: [landscape, portrait]
+                  description: Sets the aspect too (landscape = 16:9; portrait keeps 10:16 if already set, else 9:16).
+                aspect:
+                  type: string
+                  enum: ["16:9", "9:16", "10:16"]
+                  description: Shape of the picture. 16:9 = 1920x1080, 9:16 = 1080x1920, 10:16 = 1200x1920 (projectors). Persisted. The picture is re-rendered at the new size; the output may need a re-cue.
                 hidden:
                   type: boolean
                 linked:
