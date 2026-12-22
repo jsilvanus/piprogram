@@ -258,10 +258,24 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
       ...options,
       ...(creatorMap && !options.creatorUuid ? { creatorUuid: (raw: string) => creatorMap.identify({ sub: raw }) } : {})
     });
+  // Request logging: "quiet" (default) logs errors, slow requests and state-changing calls only; PIPGM_REQUEST_LOG=all logs every request.
+  const requestLogAll = process.env.PIPGM_REQUEST_LOG === "all";
+  const requestLogSlowMs = Math.max(0, Number(process.env.PIPGM_REQUEST_LOG_SLOW_MS) || 1000);
   const app = Fastify({
     logger: options.logger ?? false,
-    bodyLimit: 50 * 1024 * 1024 // direct .pptx, video and image uploads (base64 JSON)
+    bodyLimit: 50 * 1024 * 1024, // direct .pptx, video and image uploads (base64 JSON)
+    disableRequestLogging: !requestLogAll
   });
+
+  if (!requestLogAll) {
+    app.addHook("onResponse", async (request, reply) => {
+      const route = request.routeOptions?.url ?? "unmatched";
+      if (route === "/health") return;
+      const changing = request.method !== "GET" && request.method !== "HEAD" && request.method !== "OPTIONS";
+      if (reply.statusCode < 400 && reply.elapsedTime < requestLogSlowMs && !changing) return;
+      request.log.info({ method: request.method, route, statusCode: reply.statusCode, ms: Math.round(reply.elapsedTime) }, "request");
+    });
+  }
 
   app.addHook("onRequest", async (request, reply) => {
     const url = request.url.split("?")[0] ?? "";
