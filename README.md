@@ -48,6 +48,12 @@ Not in 1.0: the Canva Connect export route (`items/:id/canva/export`); the push 
 - A conversion cut off by a restart is marked failed. `POST /items/{id}/slides/convert` (CLI: `items convert-slides <id>`) makes the pictures again, also for files uploaded before this existed.
 - Tests: `src/slides.test.ts` (one test runs the real programs and is skipped without them). Not tried on the Pi.
 
+## Who added an item
+
+An item stores only a random creator UUID. The creator map on the Pi (`PIPGM_CREATOR_MAP`) links it to a Tunnus subject. When a page shows the names, `POST /api/v1/pipgm/creators/names` (needs the API key) asks Tunnus for them. Names are kept in memory for ten minutes and never written to disk or to the log.
+
+To turn it on, set `PIPGM_TUNNUS_NAMES_URL` (`<issuer>/api/v1/subjects/names`) next to the lookup settings `PIPGM_TUNNUS_TOKEN_URL`, `PIPGM_TUNNUS_LOOKUP_CLIENT_ID`, `PIPGM_TUNNUS_LOOKUP_CLIENT_SECRET` and `PIPGM_TUNNUS_LOOKUP_RESOURCE`, and give the client the `subject:name` scope in Tunnus. Items added with a PIN, and items added before the Tunnus login was passed on, have no name.
+
 ## Usage log
 
 piprogram records when each item was on a feed (`shown`) or played (`played`): start, end, length, feed (`src/usage-log.ts`). Nothing has to be pressed. `GET /api/v1/pipgm/usage` lists it, newest first, filtered by `itemId`, `q`, `type`, `feed`, `from`, `to` (local days) and `minSeconds`; the answer also has totals per item. CLI: `piprogram usage [--item <id>] [--from ...] [--totals]`.

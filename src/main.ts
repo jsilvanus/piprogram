@@ -1,3 +1,4 @@
+import { CreatorNames } from "./creator-names.js";
 import { reconcileCreators } from "./creator-reconcile.js";
 import { CreatorMap } from "./creator-map.js";
 import { parseHymnals } from "./hymnals.js";
@@ -59,12 +60,21 @@ async function main(): Promise<void> {
   const encoderProvider = () => createEncoderSelector({ setting: encoder, ffmpeg: ffmpegBin, fallbackEnabled: fallbackEnv !== "off" });
   const localDevices = parseLocalAudioDevices(process.env.PIPGM_LOCAL_AUDIO_DEVICES);
   const creatorMap = new CreatorMap(process.env.PIPGM_CREATOR_MAP?.trim() || join(process.cwd(), "data", "creator-map.json"));
+  // Names of the people who added items are asked from Tunnus when a page shows them, and never stored here.
+  const namesEnv = {
+    tokenUrl: process.env.PIPGM_TUNNUS_TOKEN_URL?.trim() ?? "",
+    namesUrl: process.env.PIPGM_TUNNUS_NAMES_URL?.trim() ?? "",
+    clientId: process.env.PIPGM_TUNNUS_LOOKUP_CLIENT_ID?.trim() ?? "",
+    clientSecret: process.env.PIPGM_TUNNUS_LOOKUP_CLIENT_SECRET?.trim() ?? "",
+    resource: process.env.PIPGM_TUNNUS_LOOKUP_RESOURCE?.trim() ?? ""
+  };
   const app = buildPipgmServer({
     ...(libraryStore ? { libraryStore } : {}),
     ...(blobStore ? { stepStore: blobStore, playlistStore: blobStore, fontStore: blobStore } : {}),
     apiKey,
     // Creator UUID map (Tunnus subject to a random id), kept on the Pi. PIPGM_CREATOR_MAP sets the file.
     creatorMap,
+    ...(Object.values(namesEnv).every(Boolean) ? { creatorNames: new CreatorNames(creatorMap, namesEnv) } : {}),
     // PIPGM_HYMNALS: "VK=Virsikirja,LV=Lasten virsi" or a JSON array of {prefix, name}.
     hymnals: parseHymnals(process.env.PIPGM_HYMNALS),
     logger: true,

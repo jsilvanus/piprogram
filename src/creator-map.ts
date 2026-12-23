@@ -90,6 +90,11 @@ export class CreatorMap {
     return removed;
   }
 
+  /** Every mapping, for turning creator UUIDs into names. */
+  all(): readonly CreatorMapping[] {
+    return this.rows;
+  }
+
   /** Subjects currently mapped, for the periodic check against Tunnus. */
   subjects(): string[] {
     return this.rows.flatMap((r) => (r.sub ? [r.sub] : []));

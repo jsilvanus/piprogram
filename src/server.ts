@@ -8,6 +8,7 @@
  */
 
 import { CreatorMap } from "./creator-map.js";
+import type { CreatorNames } from "./creator-names.js";
 import { UseAtError } from "./use-at.js";
 import { parseUsedOnDate, UsedOnError } from "./used-on.js";
 import { UsageLog } from "./usage-log.js";
@@ -47,6 +48,8 @@ import { ffmpegAudioToPcm } from "./feed-audio.js";
 export interface PipgmServerOptions extends PiPgmServiceOptions {
   /** The Pi-side creator map (uuid to Tunnus subject). Without it items keep the raw creator. */
   creatorMap?: CreatorMap | undefined;
+  /** Asks Tunnus for the names behind creator UUIDs. Without it no names are given. */
+  creatorNames?: CreatorNames | undefined;
   /** Where uploaded fonts are kept (default: memory). */
   fontStore?: BlobStore | undefined;
   /** The known hymnals (prefix and name); default VK and LV. A hymn number may carry any prefix, known or not. */
@@ -558,6 +561,16 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
     }
     const removed = eraseCreator(body);
     return reply.code(200).send({ removed });
+  });
+
+  // A POST so that it needs the key like other writes: reads are open, and names of people must not be.
+  app.post("/api/v1/pipgm/creators/names", async (_request, reply) => {
+    if (!options.creatorNames) return reply.code(404).send({ error: { code: "CREATOR_NAMES_OFF", message: "Names of creators are not configured" } });
+    try {
+      return reply.header("cache-control", "no-store").send({ names: await options.creatorNames.all() });
+    } catch (error) {
+      return reply.code(503).send({ error: { code: "CREATOR_NAMES_UNAVAILABLE", message: error instanceof Error ? error.message : String(error) } });
+    }
   });
 
   app.post<{ Body: { event?: unknown; sub?: unknown; reason?: unknown } }>("/api/v1/tunnus/events", async (request, reply) => {

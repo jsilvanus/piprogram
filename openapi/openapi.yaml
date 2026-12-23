@@ -1857,6 +1857,29 @@ paths:
           description: Unknown item
         "422":
           $ref: "#/components/responses/Invalid"
+  /api/v1/pipgm/creators/names:
+    post:
+      operationId: getCreatorNames
+      tags: [Library]
+      summary: >-
+        Names of the people who added items, by the creator UUID on the items. Asked from Tunnus and kept in memory only
+        for ten minutes. A POST so that it needs the API key; it changes nothing.
+      responses:
+        "200":
+          description: Names by creator UUID; someone Tunnus does not know is left out
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [names]
+                properties:
+                  names:
+                    type: object
+                    additionalProperties: { type: string }
+        "404":
+          description: Names are not configured (CREATOR_NAMES_OFF)
+        "503":
+          description: Tunnus did not answer (CREATOR_NAMES_UNAVAILABLE)
   /api/v1/pipgm/items/pptx:
     post:
       operationId: createPptxItem

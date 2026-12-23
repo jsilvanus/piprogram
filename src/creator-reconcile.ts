@@ -28,12 +28,16 @@ export interface ReconcileResult {
   rateLimited: number;
 }
 
-async function accessToken(cfg: ReconcileConfig, doFetch: typeof fetch): Promise<string> {
+export async function accessToken(
+  cfg: Pick<ReconcileConfig, "tokenUrl" | "clientId" | "clientSecret" | "resource">,
+  doFetch: typeof fetch,
+  scope = "subject:lookup"
+): Promise<string> {
   const basic = Buffer.from(`${encodeURIComponent(cfg.clientId)}:${encodeURIComponent(cfg.clientSecret)}`).toString("base64");
   const res = await doFetch(cfg.tokenUrl, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded", Authorization: `Basic ${basic}` },
-    body: new URLSearchParams({ grant_type: "client_credentials", scope: "subject:lookup", resource: cfg.resource }).toString(),
+    body: new URLSearchParams({ grant_type: "client_credentials", scope, resource: cfg.resource }).toString(),
   });
   if (!res.ok) throw new Error(`Tunnus token request failed (${res.status})`);
   const body = (await res.json()) as { access_token?: unknown };
