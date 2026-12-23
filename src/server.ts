@@ -44,6 +44,7 @@ import { PublishController } from "./publish-controller.js";
 import { BUILT_IN_FONTS, CURATED_OPEN_FONTS, DEFAULT_TEXT_STYLE, FontRegistry, FONT_UPLOAD_MAX_BYTES, parseTextStyle, setActiveFontRegistry, type TextStyle } from "./fonts.js";
 import { RuntimeSettingsFile } from "./runtime-settings.js";
 import { ffmpegAudioToPcm } from "./feed-audio.js";
+import { decide, PUBLIC_ROUTES, type AccessConfig } from "./access.js";
 
 export interface PipgmServerOptions extends PiPgmServiceOptions {
   /** The Pi-side creator map (uuid to Tunnus subject). Without it items keep the raw creator. */
@@ -79,6 +80,8 @@ export interface PipgmServerOptions extends PiPgmServiceOptions {
   service?: PiPgmService;
   /** API key for mutating requests. Undefined = open (development). */
   apiKey?: string | undefined;
+  /** Access levels (docs/access-levels). Default: mode off. */
+  access?: AccessConfig | undefined;
   /** Logger passed to Fastify; false disables logging. */
   logger?: boolean;
   /** Renders the frame route. Defaults to headless Chromium (PIPGM_CHROMIUM). */
@@ -290,9 +293,26 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
     });
   }
 
+  // Access levels (docs/access-levels in piecosystem). `off` serves everything as before.
+  const access = options.access ?? { mode: "off" as const, keys: [] };
+  if (access.mode !== "off") {
+    app.addHook("onRequest", async (request, reply) => {
+      const pattern = request.routeOptions?.url ?? (request.url.split("?")[0] ?? "");
+      if (PUBLIC_ROUTES.has(`${request.method} ${pattern}`)) return;
+      const decision = decide(request.method, pattern, request.headers.authorization, access.keys);
+      if (decision.allowed) return;
+      if (access.mode === "log") {
+        request.log.warn({ event: "access_would_refuse", route: `${request.method} ${pattern}`, required: decision.required, presented: decision.presented ?? null });
+        return;
+      }
+      return reply.code(decision.status).send({ error: decision.status === 401 ? "Unauthorized" : "Forbidden", statusCode: decision.status });
+    });
+  }
+
+  // Legacy PIPGM_API_KEY on /api/v1 writes. In `on` mode the level keys decide instead.
   app.addHook("onRequest", async (request, reply) => {
     const url = request.url.split("?")[0] ?? "";
-    if (!options.apiKey) return;
+    if (!options.apiKey || access.mode === "on") return;
     if (!url.startsWith("/api/v1/") || request.method === "GET") return;
     if (presentedKey(request) === options.apiKey) return;
     return reply.code(401).send({
