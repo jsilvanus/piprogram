@@ -157,7 +157,9 @@ function parseFrameQuery(
   };
   const width = sideVal(query.width, defaultRes.width, "width");
   if (!width.ok) return { ok: false, message: width.message };
-  const height = sideVal(query.height, defaultRes.height, "height");
+  // With only a width the picture keeps the shape of the feed, so a small preview shows what the feed shows.
+  const keepsShape = !variant && !hasCompositeParam && query.width !== undefined;
+  const height = sideVal(query.height, keepsShape ? Math.max(FRAME_MIN_SIDE, Math.round((width.value * defaultRes.height) / defaultRes.width)) : defaultRes.height, "height");
   if (!height.ok) return { ok: false, message: height.message };
   if (query.alpha !== undefined && !["1", "0", "true", "false"].includes(query.alpha)) {
     return { ok: false, message: "alpha must be 1, 0, true or false" };

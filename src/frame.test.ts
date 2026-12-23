@@ -308,6 +308,9 @@ test("the frame route renders the stage at the requested size and alpha", async 
     assert.equal(calls[1]?.transparent, true);
     assert.match(calls[1]?.html ?? "", /background: transparent !important/);
     assert.doesNotMatch(calls[0]?.html ?? "", /background: transparent !important/);
+
+    assert.equal((await app.inject({ method: "GET", url: "/api/v1/pipgm/pipelines/PiPGM1/frame.png?width=540" })).statusCode, 200);
+    assert.deepEqual([calls[2]?.width, calls[2]?.height], [540, 960]);
   } finally {
     await app.close();
   }
