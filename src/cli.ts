@@ -54,6 +54,9 @@ const USAGE = `Usage: piprogram <command>
   playlists delete <playlistId>
   items list [--type t[,t]] [--q words] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--unscheduled] [--sort newest|oldest|title|used]
   items upload-sound <file> [--title t] [--type sound|jingle|...] [--use-at date] [--recorded]   (any audio format; converted to mp3)
+  items upload-slides <file> [--title t] [--type t] [--use-at date]   (pptx, ppsx, ppt, pps, odp or pdf; one picture per slide is made in the background)
+  items convert-slides <itemId>   (make the slide pictures again)
+  usage [--item <itemId>] [--q words] [--type t[,t]] [--feed PiPGM1|PiPGM2|PiPGM3|speaker] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--min-seconds n] [--limit n] [--totals]   (when items were used)
   items set <itemId> [--title t] [--type t|none] [--font id|upload:<id>|none] [--heading-font id|upload:<id>|none] [--size 50-200] [--weight 300|400|500|600|700] [--line-height 1-2]
   fonts list
   fonts upload <file> [--name n]
@@ -483,6 +486,39 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         ...(rest.includes("--recorded") ? { recorded: true } : {})
       });
       io.out(JSON.stringify(item, null, 2));
+      return 0;
+    }
+    if (group === "items" && action === "upload-slides") {
+      const file = rest[0];
+      if (!file || file.startsWith("--")) throw new Error("usage: items upload-slides <file> [--title t] [--type t] [--use-at date]");
+      const item = await ItemsService.createPptxItem({
+        filename: file.split(/[\\/]/).pop() ?? file,
+        dataBase64: (await readFile(file)).toString("base64"),
+        ...(flag(rest, "--title") ? { title: flag(rest, "--title") } : {}),
+        ...(flag(rest, "--type") ? { type: flag(rest, "--type") } : {}),
+        ...(flag(rest, "--use-at") ? { useAt: flag(rest, "--use-at") } : {})
+      });
+      io.out(JSON.stringify(item, null, 2));
+      return 0;
+    }
+    if (group === "items" && action === "convert-slides") {
+      if (!rest[0]) throw new Error("usage: items convert-slides <itemId>");
+      io.out(JSON.stringify(await ItemsService.convertSlides(rest[0]), null, 2));
+      return 0;
+    }
+    if (group === "usage") {
+      const args = action === undefined ? [] : [action, ...rest];
+      const whole = (name: string): number | undefined => (flag(args, name) === undefined ? undefined : Number(flag(args, name)));
+      const data = await LibraryService.listUsage(
+        flag(args, "--item"), flag(args, "--q"), flag(args, "--type"), flag(args, "--feed"), flag(args, "--from"), flag(args, "--to"),
+        whole("--min-seconds"), whole("--limit")
+      );
+      if (args.includes("--totals")) {
+        for (const t of data.items) io.out(`${String(t.days).padStart(4)} day(s) ${String(t.count).padStart(4)} time(s)  ${t.lastAt.slice(0, 10)}  ${t.itemId}  ${t.title}`);
+      } else {
+        for (const e of data.entries) io.out(JSON.stringify(e));
+      }
+      io.err(`${data.total} entr${data.total === 1 ? "y" : "ies"}, ${data.items.length} item(s)`);
       return 0;
     }
     if (group === "items" && action === "set") {

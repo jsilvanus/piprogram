@@ -9,11 +9,13 @@
 
 import { CreatorMap } from "./creator-map.js";
 import { UseAtError } from "./use-at.js";
-import { UsedOnError } from "./used-on.js";
+import { parseUsedOnDate, UsedOnError } from "./used-on.js";
+import { UsageLog } from "./usage-log.js";
+import { createSlideConverter, looksLikeSlides, slideExtensionOf, SlideConverterMissingError, SlideQueue, SLIDE_EXTENSIONS, type SlideConvert } from "./slide-convert.js";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
-import { LIBRARY_ZONE, MAX_AUDIO_ARM_SECONDS, PiPgmService, type PiPgmServiceOptions } from "./pipgm-service.js";
+import { LIBRARY_ZONE, MAX_AUDIO_ARM_SECONDS, PiPgmService, usageItemOf, type PiPgmServiceOptions } from "./pipgm-service.js";
 import type {
   PiPgmAsset,
   PiPgmAspect,
@@ -64,6 +66,12 @@ export interface PipgmServerOptions extends PiPgmServiceOptions {
   packagePollMs?: number | undefined;
   /** Makes a thumbnail from a PNG; default ffmpeg. For tests. */
   thumbnailer?: Thumbnailer | undefined;
+  /** Makes the pictures of an uploaded slide file; default LibreOffice and pdftoppm. For tests. */
+  slideConvert?: SlideConvert | undefined;
+  /** How often the usage log looks at the feeds (default 1000 ms; 0 = off). */
+  usageIntervalMs?: number | undefined;
+  /** Clock of the usage log. For tests. */
+  usageNow?: (() => number) | undefined;
   /** Service instance; a new PiPgmService is created from the options when omitted. */
   service?: PiPgmService;
   /** API key for mutating requests. Undefined = open (development). */
@@ -402,6 +410,7 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
       if (!libraryLoaded) {
         const count = await service.loadLibrary((key, reason) => app.log.warn({ key, reason }, "library entry skipped"));
         libraryLoaded = true;
+        service.failInterruptedConversions();
         app.log.info({ count }, "library loaded from the store");
       }
       await service.flushLibrary();
@@ -420,6 +429,99 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
       libraryTimer = null;
     });
   }
+
+  // ---- Usage log ------------------------------------------------------------------
+  const usage = new UsageLog({
+    store: options.playlistStore ?? new MemoryBlobStore(),
+    timeZone: LIBRARY_ZONE,
+    now: options.usageNow,
+    onError: (message) => app.log.warn(message)
+  });
+  const syncUsage = async (): Promise<void> => {
+    try {
+      await usage.load();
+      await usage.flush();
+    } catch (error) {
+      app.log.warn({ err: error instanceof Error ? error.message : String(error) }, "usage log not loaded, will retry");
+    }
+  };
+  const usageTimers: Array<ReturnType<typeof setInterval>> = [];
+  app.addHook("onReady", async () => {
+    await syncUsage();
+    const interval = options.usageIntervalMs ?? 1000;
+    if (interval > 0) usageTimers.push(setInterval(() => usage.observe(service.feedsOnAir()), interval));
+    usageTimers.push(setInterval(() => void syncUsage(), options.libraryRetryMs ?? 60_000));
+    for (const timer of usageTimers) timer.unref();
+  });
+  app.addHook("onClose", async () => {
+    for (const timer of usageTimers) clearInterval(timer);
+    await usage.stop();
+  });
+
+  app.get<{ Querystring: Record<string, string | undefined> }>("/api/v1/pipgm/usage", async (request, reply) => {
+    const q = request.query ?? {};
+    const number = (name: string, max: number): number | undefined | null => {
+      if (q[name] === undefined || q[name] === "") return undefined;
+      const n = Number(q[name]);
+      return Number.isInteger(n) && n >= 0 && n <= max ? n : null;
+    };
+    const limit = number("limit", 1000);
+    const offset = number("offset", 1_000_000);
+    const minSeconds = number("minSeconds", 86_400);
+    if (limit === null || offset === null || minSeconds === null) return invalid(reply, "INVALID_QUERY", "limit (at most 1000), offset and minSeconds must be whole numbers");
+    let from: string | undefined;
+    let to: string | undefined;
+    try {
+      from = q.from ? parseUsedOnDate(q.from) : undefined;
+      to = q.to ? parseUsedOnDate(q.to) : undefined;
+    } catch (error) {
+      return invalid(reply, "INVALID_QUERY", error instanceof Error ? error.message : "from and to are days");
+    }
+    return usage.query(
+      {
+        itemId: q.itemId || undefined,
+        text: q.q,
+        types: q.type?.split(",").map((t) => t.trim().toLowerCase()).filter(Boolean),
+        feed: q.feed || undefined,
+        from,
+        to,
+        minSeconds,
+        limit,
+        offset
+      },
+      service.markedUsage()
+    );
+  });
+
+  // ---- Pictures of slide files ----------------------------------------------------
+  const slideConvert = options.slideConvert ?? createSlideConverter();
+  const slideQueue = new SlideQueue(async (itemId) => {
+    try {
+      const file = await service.readSlideFile(itemId);
+      const ext = file ? slideExtensionOf(file.filename) : null;
+      if (!file || !ext) throw new Error("the slide file is gone");
+      service.setSlideConversion(itemId, { state: "converting" });
+      service.attachSlidePictures(itemId, await slideConvert(file.data, ext));
+      steps.prepare(itemId, "landscape");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      app.log.warn({ itemId, err: message }, "slide conversion failed");
+      service.setSlideConversion(itemId, { state: error instanceof SlideConverterMissingError ? "unavailable" : "failed", error: message });
+    }
+  });
+  const queueSlides = (itemId: string): void => {
+    if (slideQueue.add(itemId)) service.setSlideConversion(itemId, { state: "queued" });
+  };
+
+  app.post<{ Params: { itemId: string } }>("/api/v1/pipgm/items/:itemId/slides/convert", async (request, reply) => {
+    const item = service.getLibraryItem(request.params.itemId);
+    if (!item) return reply.code(404).send({ error: { code: "ITEM_NOT_FOUND", message: `Unknown library item: ${request.params.itemId}` } });
+    if (item.kind !== "pptx" || !service.getAsset(item.pptx?.assetId ?? "")?.sizeBytes) {
+      return reply.code(422).send({ error: { code: "NOT_A_SLIDE_FILE", message: "Only an uploaded slide file can be converted" } });
+    }
+    queueSlides(item.id);
+    return reply.code(202).send(service.getLibraryItem(item.id));
+  });
 
   app.get("/api/v1/pipgm/library/storage", async () => ({ ...service.libraryStorageStatus(), loaded: libraryLoaded }));
 
@@ -723,6 +825,7 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
       const status = result.code === "LOCAL_AUDIO_NOT_CONFIGURED" ? 409 : result.code === "NO_DEVICE_FOR_OUTPUT" ? 409 : result.code === "BAD_AUDIO" ? 422 : 502;
       return reply.code(status).send({ error: { code: result.code, message: result.message } });
     }
+    if (!result.dryRun) usage.recordPlayed(usageItemOf(item), "speaker");
     return reply.code(200).send({ played: !result.dryRun, dryRun: result.dryRun, output: result.output, device: result.device, volume: result.volume, cappedAt: service.maxAudioVolume });
   });
   app.post("/api/v1/pipgm/audio/speak/stop", async (_request, reply) => {
@@ -1695,6 +1798,8 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
   app.post<{
     Body: {
       title?: unknown;
+      type?: unknown;
+      useAt?: unknown;
       filename?: unknown;
       dataBase64?: unknown;
       animateBulletsByDefault?: unknown;
@@ -1716,30 +1821,46 @@ export function buildPipgmServer(options: PipgmServerOptions = {}): FastifyInsta
     if (body.targetPipelineId !== undefined && !isPipelineId(service, body.targetPipelineId)) {
       return invalid(reply, "INVALID_PIPELINE_ID", "targetPipelineId must be PiPGM1, PiPGM2, or PiPGM3");
     }
-    const item = service.createPptxItem({
-      filename,
-      ...(typeof body.title === "string" ? { title: body.title } : {}),
-      ...(typeof body.dataBase64 === "string" ? { dataBase64: body.dataBase64 } : {}),
-      ...(typeof body.animateBulletsByDefault === "boolean" ? { animateBulletsByDefault: body.animateBulletsByDefault } : {}),
-      ...(Array.isArray(body.slides)
-        ? {
-            slides: body.slides as Array<{
-              slideNumber?: number;
-              title: string;
-              bullets?: string[];
-              notes?: string;
-              builds?: Array<{ effect?: PptxAnimationEffect; targetText?: string; durationMs?: number }>;
-            }>
-          }
-        : {}),
-      ...(Array.isArray(body.tags) ? { tags: body.tags as string[] } : {}),
-      ...(typeof body.creator === "string" ? { creator: body.creator } : {}),
-      ...(typeof body.createdAt === "string" ? { createdAt: body.createdAt } : {}),
-      ...(typeof body.datetime === "string" ? { datetime: body.datetime } : {}),
-      ...(typeof body.targetPipelineId === "string" ? { targetPipelineId: body.targetPipelineId as PiPgmPipelineId } : {}),
-      ...(typeof body.cueImmediately === "boolean" ? { cueImmediately: body.cueImmediately } : {})
-    });
-    return reply.code(201).send(item);
+    if (body.type !== undefined && !normalizeLibraryType(body.type)) {
+      return invalid(reply, "INVALID_TYPE", "type must be lowercase letters, digits and dashes (at most 32)");
+    }
+    const file = typeof body.dataBase64 === "string" && body.dataBase64 ? Buffer.from(body.dataBase64, "base64") : null;
+    const ext = slideExtensionOf(filename);
+    if (file && !ext) return invalid(reply, "SLIDES_UNSUPPORTED", `the file must be one of ${SLIDE_EXTENSIONS.join(", ")}`);
+    if (file && ext && !looksLikeSlides(ext, file)) return invalid(reply, "SLIDES_UNREADABLE", `the file is not a readable .${ext} file`);
+    let item;
+    try {
+      item = service.createPptxItem({
+        filename,
+        ...(typeof body.type === "string" ? { type: body.type } : {}),
+        ...(typeof body.useAt === "string" || (Array.isArray(body.useAt) && body.useAt.every((v) => typeof v === "string")) ? { useAt: body.useAt as string | string[] } : {}),
+        ...(typeof body.title === "string" ? { title: body.title } : {}),
+        ...(typeof body.dataBase64 === "string" ? { dataBase64: body.dataBase64 } : {}),
+        ...(typeof body.animateBulletsByDefault === "boolean" ? { animateBulletsByDefault: body.animateBulletsByDefault } : {}),
+        ...(Array.isArray(body.slides)
+          ? {
+              slides: body.slides as Array<{
+                slideNumber?: number;
+                title: string;
+                bullets?: string[];
+                notes?: string;
+                builds?: Array<{ effect?: PptxAnimationEffect; targetText?: string; durationMs?: number }>;
+              }>
+            }
+          : {}),
+        ...(Array.isArray(body.tags) ? { tags: body.tags as string[] } : {}),
+        ...(typeof body.creator === "string" ? { creator: body.creator } : {}),
+        ...(typeof body.createdAt === "string" ? { createdAt: body.createdAt } : {}),
+        ...(typeof body.datetime === "string" ? { datetime: body.datetime } : {}),
+        ...(typeof body.targetPipelineId === "string" ? { targetPipelineId: body.targetPipelineId as PiPgmPipelineId } : {}),
+        ...(typeof body.cueImmediately === "boolean" ? { cueImmediately: body.cueImmediately } : {})
+      });
+    } catch (error) {
+      if (error instanceof UseAtError) return invalid(reply, "INVALID_USE_AT", error.message);
+      throw error;
+    }
+    if (file && !Array.isArray(body.slides)) queueSlides(item.id);
+    return reply.code(201).send(service.getLibraryItem(item.id) ?? item);
   });
 
   app.get<{ Params: { assetId: string } }>("/api/v1/pipgm/assets/:assetId", async (request, reply) => {

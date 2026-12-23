@@ -1799,10 +1799,71 @@ paths:
                 $ref: "#/components/schemas/Item"
         "422":
           $ref: "#/components/responses/Invalid"
+  /api/v1/pipgm/usage:
+    get:
+      operationId: listUsage
+      tags: [Library]
+      summary: >-
+        The usage log, newest first: when items were on a feed (shown) or played, plus the days marked by hand (marked).
+        `items` has the totals per item over everything that matches.
+      parameters:
+        - { in: query, name: itemId, schema: { type: string } }
+        - { in: query, name: q, description: Words in the title or hymn number, schema: { type: string } }
+        - { in: query, name: type, description: Library types separated by commas, schema: { type: string } }
+        - { in: query, name: feed, description: "PiPGM1, PiPGM2, PiPGM3 or speaker", schema: { type: string } }
+        - { in: query, name: from, description: First day (YYYY-MM-DD), schema: { type: string } }
+        - { in: query, name: to, description: Last day (YYYY-MM-DD), schema: { type: string } }
+        - { in: query, name: minSeconds, description: Leave out entries shorter than this, schema: { type: integer, minimum: 0 } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 0, maximum: 1000, default: 100 } }
+        - { in: query, name: offset, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200":
+          description: Log entries and totals
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entries, total, items]
+                properties:
+                  entries:
+                    type: array
+                    items: { $ref: "#/components/schemas/UsageEntry" }
+                  total: { type: integer }
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/UsageItemTotal" }
+        "422":
+          $ref: "#/components/responses/Invalid"
+  /api/v1/pipgm/items/{itemId}/slides/convert:
+    post:
+      operationId: convertSlides
+      tags: [Items]
+      summary: >-
+        Make the pictures of an uploaded slide file (again). Runs in the background; the item's `pptx.conversion.state`
+        tells how it goes (queued, converting, done, failed, unavailable).
+      parameters:
+        - in: path
+          name: itemId
+          required: true
+          schema: { type: string }
+      responses:
+        "202":
+          description: Queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Item"
+        "404":
+          description: Unknown item
+        "422":
+          $ref: "#/components/responses/Invalid"
   /api/v1/pipgm/items/pptx:
     post:
       operationId: createPptxItem
       tags: [Items]
+      summary: >-
+        Add a slide file (.pptx, .ppsx, .ppt, .pps, .odp or .pdf). The answer comes at once; one picture per slide is made
+        in the background (see `pptx.conversion` of the item).
       requestBody:
         required: true
         content:
@@ -1812,6 +1873,10 @@ paths:
               required: [filename]
               properties:
                 title:
+                  type: string
+                type:
+                  type: string
+                useAt:
                   type: string
                 filename:
                   type: string
@@ -2274,6 +2339,35 @@ components:
         hasSlide:
           type: boolean
           description: True while the active item has at least one step
+    UsageEntry:
+      type: object
+      required: [id, itemId, title, kind, type, mode, feed, startedAt, endedAt, seconds, day]
+      properties:
+        id: { type: string }
+        itemId: { type: string }
+        title: { type: string }
+        kind: { type: string }
+        type: { type: string }
+        hymnNumber: { type: string }
+        mode: { type: string, enum: [shown, played, marked] }
+        feed: { type: string, nullable: true }
+        startedAt: { type: string }
+        endedAt: { type: string, nullable: true, description: Null while it is still on or when the end is not known }
+        seconds: { type: integer, nullable: true }
+        interrupted: { type: boolean, description: piprogram stopped before the end was written }
+        day: { type: string, description: The local day }
+    UsageItemTotal:
+      type: object
+      required: [itemId, title, type, count, days, seconds, lastAt]
+      properties:
+        itemId: { type: string }
+        title: { type: string }
+        type: { type: string }
+        hymnNumber: { type: string }
+        count: { type: integer }
+        days: { type: integer }
+        seconds: { type: integer }
+        lastAt: { type: string }
     Item:
       type: object
       description: Library item; fields as returned by the service

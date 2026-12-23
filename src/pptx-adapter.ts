@@ -1,4 +1,4 @@
-import { inflateRawSync } from "node:zlib";
+import { readZip } from "./zip.js";
 import type {
   PiPgmStepDescriptor,
   PptxAnimationBuild,
@@ -7,52 +7,38 @@ import type {
   PptxSlide
 } from "./pipgm-model.js";
 
-interface ZipEntry {
-  name: string;
-  content: Buffer;
+interface SlideXml {
+  xml: string;
 }
 
+const PPTX_ZIP_LIMITS = { maxEntries: 10_000, maxEntryBytes: 25 * 1024 * 1024, maxTotalBytes: 250 * 1024 * 1024 };
+
 /**
- * Lightweight native ZIP reader for .pptx OpenXML archives using Node's built-in zlib.
+ * The slides of a .pptx in the order they are shown, without hidden slides. The file names do not tell the order
+ * (moving a slide in PowerPoint keeps its name), so it comes from ppt/presentation.xml.
  */
-export function extractZipXmlEntries(buffer: Buffer): ZipEntry[] {
-  const entries: ZipEntry[] = [];
-  let offset = 0;
-
-  while (offset + 30 <= buffer.length) {
-    const signature = buffer.readUInt32LE(offset);
-    if (signature !== 0x04034b50) {
-      break;
-    }
-
-    const compressionMethod = buffer.readUInt16LE(offset + 8);
-    const compressedSize = buffer.readUInt32LE(offset + 18);
-    const fileNameLength = buffer.readUInt16LE(offset + 26);
-    const extraFieldLength = buffer.readUInt16LE(offset + 28);
-    const nameStart = offset + 30;
-    const dataStart = nameStart + fileNameLength + extraFieldLength;
-
-    if (dataStart + compressedSize > buffer.length) {
-      break;
-    }
-
-    const name = buffer.subarray(nameStart, nameStart + fileNameLength).toString("utf8");
-    const rawData = buffer.subarray(dataStart, dataStart + compressedSize);
-
-    try {
-      if (compressionMethod === 0) {
-        entries.push({ name, content: rawData });
-      } else if (compressionMethod === 8) {
-        entries.push({ name, content: inflateRawSync(rawData) });
-      }
-    } catch {
-      // Skip malformed entry
-    }
-
-    offset = dataStart + compressedSize;
+function readSlides(buffer: Buffer): SlideXml[] {
+  let files: Map<string, string>;
+  try {
+    const wanted = (name: string) => /^ppt\/(presentation\.xml|_rels\/presentation\.xml\.rels|slides\/slide\d+\.xml)$/i.test(name);
+    files = new Map(readZip(buffer, PPTX_ZIP_LIMITS, wanted).map((e) => [e.name.toLowerCase(), e.data.toString("utf8")]));
+  } catch {
+    return [];
   }
-
-  return entries;
+  const targets = new Map<string, string>();
+  for (const m of (files.get("ppt/_rels/presentation.xml.rels") ?? "").matchAll(/<Relationship\b[^>]*>/g)) {
+    const id = /\bId="([^"]+)"/.exec(m[0])?.[1];
+    const target = /\bTarget="([^"]+)"/.exec(m[0])?.[1];
+    if (id && target) targets.set(id, (target.startsWith("/") ? target.slice(1) : `ppt/${target}`).toLowerCase());
+  }
+  const ordered = [...(files.get("ppt/presentation.xml") ?? "").matchAll(/<p:sldId\b[^>]*\br:id="([^"]+)"/g)]
+    .map((m) => files.get(targets.get(m[1] ?? "") ?? ""))
+    .filter((xml): xml is string => xml !== undefined);
+  const numberOf = (name: string) => Number(/slide(\d+)\.xml$/.exec(name)?.[1] ?? 0);
+  const xmls = ordered.length
+    ? ordered
+    : [...files].filter(([name]) => name.startsWith("ppt/slides/")).sort((a, b) => numberOf(a[0]) - numberOf(b[0])).map(([, xml]) => xml);
+  return xmls.filter((xml) => !/<p:sld\b[^>]*\bshow="(0|false)"/.test(xml)).map((xml) => ({ xml }));
 }
 
 function decodeXmlEntities(text: string): string {
@@ -199,18 +185,11 @@ export function parsePptxPresentation(input: PptxUploadInput): PptxItemData {
 
   // 2. Try parsing OpenXML .pptx ZIP buffer if provided
   if (input.buffer && input.buffer.length > 0) {
-    const entries = extractZipXmlEntries(input.buffer);
-    const slideEntries = entries
-      .filter((e) => /^ppt\/slides\/slide\d+\.xml$/i.test(e.name))
-      .sort((a, b) => {
-        const numA = Number(/slide(\d+)\.xml/i.exec(a.name)?.[1] ?? 0);
-        const numB = Number(/slide(\d+)\.xml/i.exec(b.name)?.[1] ?? 0);
-        return numA - numB;
-      });
+    const slideEntries = readSlides(input.buffer);
 
     if (slideEntries.length > 0) {
       const slides = slideEntries.map((entry, idx) => {
-        const slideObj = parseSlideXml(entry.content.toString("utf8"), idx + 1);
+        const slideObj = parseSlideXml(entry.xml, idx + 1);
         if (input.animateBulletsByDefault && slideObj.builds.length === 1 && slideObj.bullets.length > 0) {
           slideObj.bullets.forEach((bullet, bIdx) => {
             slideObj.builds.push({
@@ -236,7 +215,7 @@ export function parsePptxPresentation(input: PptxUploadInput): PptxItemData {
   // 3. Fallback default slide if an opaque binary was uploaded in simulation mode
   const fallbackSlide: PptxSlide = {
     slideNumber: 1,
-    title: input.filename.replace(/\.pptx$/i, ""),
+    title: input.filename.replace(/\.[a-z0-9]+$/i, ""),
     bullets: [],
     builds: [{ buildIndex: 0, effect: "initial", targetText: input.filename, durationMs: 300 }]
   };
@@ -250,6 +229,23 @@ export function parsePptxPresentation(input: PptxUploadInput): PptxItemData {
 }
 
 export function buildPptxSteps(data: PptxItemData): PiPgmStepDescriptor[] {
+  // With pictures there is one step per slide, in its finished form. The texts are used only when they match one to one.
+  if (data.pages?.length) {
+    const pages = data.pages;
+    const texts = data.slides.length === pages.length ? data.slides : [];
+    return pages.map((page, index) => {
+      const slide = texts[index];
+      return {
+        stepIndex: index,
+        totalSteps: pages.length,
+        label: `Slide ${page.pageNumber}`,
+        ...(slide ? { subLabel: slide.title, previewText: [slide.title, ...slide.bullets] } : {}),
+        slideNumber: page.pageNumber,
+        assetUrl: page.assetUrl
+      };
+    });
+  }
+
   const rawSteps: Array<Omit<PiPgmStepDescriptor, "stepIndex" | "totalSteps">> = [];
 
   for (const slide of data.slides) {

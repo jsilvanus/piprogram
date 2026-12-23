@@ -38,6 +38,26 @@ Writes need `Authorization: Bearer <key>` or `x-api-key` when a key is set. Read
 
 Not in 1.0: the Canva Connect export route (`items/:id/canva/export`); the push and the export-package routes are below. The effects bridge that pimatrix used for PiPGM fades and mutes is not here; a host that needs it should listen for the pipeline snapshots.
 
+## Slide files (PowerPoint, OpenDocument, PDF)
+
+`POST /api/v1/pipgm/items/pptx {filename, dataBase64, title?, type?, useAt?}` takes `.pptx`, `.ppsx`, `.ppt`, `.pps`, `.odp` and `.pdf` (CLI: `piprogram items upload-slides <file>`). The item is there at once; one picture per slide is then made in the background (`src/slide-convert.ts`), one file at a time and at the lowest CPU priority. `pptx.conversion.state` of the item is `queued`, `converting`, `done`, `failed` or `unavailable`, with `error`.
+
+- **Programs needed:** LibreOffice (`PIPGM_SOFFICE`, default `soffice`) and poppler's pdftoppm (`PIPGM_PDFTOPPM`, default `pdftoppm`). On Debian: `sudo apt install --no-install-recommends libreoffice-impress-nogui poppler-utils`. A PDF needs only pdftoppm. Without them the state is `unavailable` and a `.pptx` is shown as plain text slides, as before.
+- On the Pi, set `PIPGM_SOFFICE` to `deploy/soffice-scope.sh`: it runs LibreOffice in its own systemd scope with a memory limit, so a heavy file cannot disturb the feeds.
+- Each slide is one step, in its finished form: animations and transitions are not kept, hidden slides are left out. A font that is not installed on the machine is replaced by a similar one, so use a PDF when the exact look matters.
+- A conversion cut off by a restart is marked failed. `POST /items/{id}/slides/convert` (CLI: `items convert-slides <id>`) makes the pictures again, also for files uploaded before this existed.
+- Tests: `src/slides.test.ts` (one test runs the real programs and is skipped without them). Not tried on the Pi.
+
+## Usage log
+
+piprogram records when each item was on a feed (`shown`) or played (`played`): start, end, length, feed (`src/usage-log.ts`). Nothing has to be pressed. `GET /api/v1/pipgm/usage` lists it, newest first, filtered by `itemId`, `q`, `type`, `feed`, `from`, `to` (local days) and `minSeconds`; the answer also has totals per item. CLI: `piprogram usage [--item <id>] [--from ...] [--totals]`.
+
+- It tells what a feed carried, **not** whether that feed was routed to a projector or the stream, and rehearsals are in it too.
+- A fade to black ends an entry; the same item back on the same feed within a minute continues it. Items on a feed for less than about a second are not caught.
+- The days marked by hand (`usedOn`) appear as `marked` entries. They stay on the item and are not made automatically.
+- No person is recorded. Entries stay when the item is deleted.
+- Stored as `piprogram/usage/<YYYY-MM>.json` in the same store as playlists. After a power cut an entry has no known end (`interrupted`).
+
 ## Saved playlists
 
 A saved playlist is a named list of library items (`piprogram.playlist/1`, see `src/playlist-store.ts`): per entry the item id, with kind, title and, for a hymn, its number as a fallback match. It holds no slides or bytes. Each one is a JSON file `piprogram/playlists/<id>.json` in the same store as the library (pistorage when `PIPGM_STORAGE_URL` is set, memory otherwise). Writes need the API key; a store that cannot be reached answers 503 `STORAGE_UNAVAILABLE`.

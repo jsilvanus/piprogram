@@ -122,6 +122,22 @@ export interface PptxItemData {
   filename: string;
   slideCount: number;
   slides: PptxSlide[];
+  /** One picture per slide (src/slide-convert.ts). Without them the feed shows only the text of the slides. */
+  pages?: PptxPage[];
+  conversion?: PptxConversion;
+}
+
+export interface PptxPage {
+  pageNumber: number;
+  assetId: string;
+  assetUrl: string;
+}
+
+export interface PptxConversion {
+  /** `unavailable`: a program that is needed is not installed on this machine. */
+  state: "queued" | "converting" | "done" | "failed" | "unavailable";
+  error?: string;
+  updatedAt: string;
 }
 
 export type CanvaRenderMode = "embed" | "exported_mp4" | "exported_slides";
@@ -354,7 +370,7 @@ export interface PiPgmAsset {
   id: string;
   filename: string;
   mimeType: string;
-  kind: "pptx" | "video" | "image" | "audio" | "canva_export";
+  kind: "pptx" | "video" | "image" | "audio" | "canva_export" | "slide";
   sizeBytes: number;
   createdAt: string;
   url: string;

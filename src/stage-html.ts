@@ -305,6 +305,13 @@ ${options.transparent ? TRANSPARENT_STYLE : keyStyle(options.keyColor)}</head>
         return;
       }
 
+      if (activeItem.kind === "pptx" && step && step.assetUrl) {
+        content.innerHTML = \`
+          <img class="stage-image contain" src="\${escapeText(step.assetUrl)}" alt="\${escapeText(activeItem.title)}" />
+        \`;
+        return;
+      }
+
       if (activeItem.kind === "pptx" && activeItem.pptx) {
         const slideNum = (step && step.slideNumber) || 1;
         const buildIdx = (step && step.buildIndex !== undefined) ? step.buildIndex : 0;
