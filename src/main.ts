@@ -1,3 +1,4 @@
+import { readAccessConfig } from "./access.js";
 import { CreatorNames } from "./creator-names.js";
 import { reconcileCreators } from "./creator-reconcile.js";
 import { CreatorMap } from "./creator-map.js";
@@ -72,6 +73,7 @@ async function main(): Promise<void> {
     ...(libraryStore ? { libraryStore } : {}),
     ...(blobStore ? { stepStore: blobStore, playlistStore: blobStore, fontStore: blobStore } : {}),
     apiKey,
+    access: readAccessConfig(process.env, "PIPGM"),
     // Creator UUID map (Tunnus subject to a random id), kept on the Pi. PIPGM_CREATOR_MAP sets the file.
     creatorMap,
     ...(Object.values(namesEnv).every(Boolean) ? { creatorNames: new CreatorNames(creatorMap, namesEnv) } : {}),
