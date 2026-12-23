@@ -29,7 +29,8 @@ const EOCD = 0x06054b50;
 const CENTRAL = 0x02014b50;
 const LOCAL = 0x04034b50;
 
-export function readZip(buf: Buffer, limits: ZipLimits = DEFAULT_ZIP_LIMITS): ZipEntry[] {
+/** `wanted` picks the entries to unpack; the others are skipped and do not count towards the size limits. */
+export function readZip(buf: Buffer, limits: ZipLimits = DEFAULT_ZIP_LIMITS, wanted: (name: string) => boolean = () => true): ZipEntry[] {
   let eocd = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 22 - 65535); i -= 1) {
     if (buf.readUInt32LE(i) === EOCD) {
@@ -58,7 +59,7 @@ export function readZip(buf: Buffer, limits: ZipLimits = DEFAULT_ZIP_LIMITS): Zi
     const localOffset = buf.readUInt32LE(pos + 42);
     const name = buf.subarray(pos + 46, pos + 46 + nameLen).toString(flags & 0x800 ? "utf8" : "latin1");
     pos += 46 + nameLen + extraLen + commentLen;
-    if (name.endsWith("/")) continue;
+    if (name.endsWith("/") || !wanted(name)) continue;
     if (flags & 1) throw new ZipError("encrypted zip entries are not supported");
     if (size > limits.maxEntryBytes) throw new ZipError(`${name} is larger than ${limits.maxEntryBytes} bytes`);
     total += size;

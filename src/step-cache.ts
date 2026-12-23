@@ -486,6 +486,8 @@ export class StepImages {
       assetId = item.image?.assetId;
     } else if (item.kind === "canva" && item.canva?.mode === "exported_slides") {
       assetId = item.canva.pages[step]?.assetId;
+    } else if (item.kind === "pptx") {
+      assetId = item.pptx?.pages?.[step]?.assetId;
     }
     if (!assetId) return null;
     try {

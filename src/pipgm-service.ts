@@ -1,8 +1,10 @@
 import { formatHymnNumber, sameHymnNumber } from "./hymnals.js";
 import { AudioUploadError, type AudioNormaliser } from "./audio-upload.js";
-import { normalizeCreator, normalizeLibraryType, normalizeTags } from "./library-query.js";
+import { libraryTypeOf, normalizeCreator, normalizeLibraryType, normalizeTags } from "./library-query.js";
 import { DEFAULT_TIMEZONE, parseUseAt, UseAtError, useAtIntervals } from "./use-at.js";
 import { addUsedOn, parseUsedOnDate, removeUsedOn } from "./used-on.js";
+import { slideExtensionOf, type SlideExtension } from "./slide-convert.js";
+import type { FeedAir, UsageEntry, UsageItem } from "./usage-log.js";
 import { PiSwitchClient, type SlideAdvanceResult } from "./piswitch-client.js";
 import { renderPiPgmStageHtml } from "./stage-html.js";
 import type { PipgmFrameRenderer } from "./frame.js";
@@ -42,7 +44,8 @@ import {
   type PiPgmPipelineId,
   type PiPgmPipelineSnapshot,
   type PiPgmPlaybackState,
-  type PptxAnimationEffect
+  type PptxAnimationEffect,
+  type PptxConversion
 } from "./pipgm-model.js";
 import { parseAudioLevels, type AudioLevels } from "./audio-levels.js";
 import { createTtsEngineFromEnv, readWavInfo, VOICE_NAME, type TtsEngine } from "./tts.js";
@@ -196,6 +199,9 @@ export interface CreateUploadedMediaItemInput {
 
 export interface CreatePptxItemInput {
   title?: string;
+  /** Library type (src/library-query.ts); default slides. */
+  type?: string;
+  useAt?: string | string[];
   filename: string;
   dataBase64?: string;
   animateBulletsByDefault?: boolean;
@@ -319,6 +325,26 @@ export type PlayAudioResult =
   | { ok: false; code: "PIPELINE_NOT_FOUND" | "AUDIO_NOT_ARMED" | "ITEM_NOT_FOUND" | "ITEM_NOT_AUDIO" };
 
 export const LIBRARY_ZONE = USE_AT_ZONE;
+
+const SLIDE_MIME: Record<SlideExtension, string> = {
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  ppsx: "application/vnd.openxmlformats-officedocument.presentationml.slideshow",
+  ppt: "application/vnd.ms-powerpoint",
+  pps: "application/vnd.ms-powerpoint",
+  odp: "application/vnd.oasis.opendocument.presentation",
+  pdf: "application/pdf"
+};
+
+export function usageItemOf(item: PiPgmItem): UsageItem {
+  return {
+    id: item.id,
+    title: item.title,
+    kind: item.kind,
+    type: libraryTypeOf(item),
+    ...(item.hymn?.hymnNumber ? { hymnNumber: item.hymn.hymnNumber } : {}),
+    ...(item.audio?.durationMs ? { durationMs: item.audio.durationMs } : {})
+  };
+}
 
 export class PiPgmService {
   private readonly pipelines = new Map<PiPgmPipelineId, PipelineInternalState>();
@@ -655,6 +681,7 @@ export class PiPgmService {
   private assetIdsOf(item: PiPgmItem): string[] {
     return [
       item.image?.assetId ?? item.audio?.assetId ?? item.video?.assetId ?? item.pptx?.assetId,
+      ...(item.pptx?.pages?.map((p) => p.assetId) ?? []),
       ...(item.canva?.pages.map((p) => p.assetId) ?? [])
     ].filter((id): id is string => typeof id === "string");
   }
@@ -780,6 +807,31 @@ export class PiPgmService {
     // Hymns are never cleaned up after use, whatever the retention setting says.
     if (item.kind !== "canva" || this.canvaRetentionDays <= 0) return undefined;
     return new Date(this.now() + this.canvaRetentionDays * 86_400_000).toISOString();
+  }
+
+  /** What each feed carries now, for the usage log. A faded feed shows nothing. */
+  feedsOnAir(): FeedAir[] {
+    return [...this.pipelines.values()].map((state) => {
+      this.expireArming(state);
+      const visual = state.fadeToBlack ? undefined : this.activeEntry(state);
+      const track = state.audioTrack;
+      const trackItem = track ? this.library.get(track.itemId) : undefined;
+      return {
+        feed: state.id,
+        visual: visual ? usageItemOf(visual) : null,
+        track: track && trackItem ? { playId: track.playId, loop: track.loop, item: usageItemOf(trackItem) } : null
+      };
+    });
+  }
+
+  /** The days marked by hand, as log entries (they are kept on the items, not in the log). */
+  markedUsage(): UsageEntry[] {
+    return [...this.library.values()].flatMap((item) => {
+      const { id, durationMs: _durationMs, ...rest } = usageItemOf(item);
+      return (item.usedOn ?? []).map((day) => ({
+        id: `marked-${id}-${day}`, itemId: id, ...rest, mode: "marked" as const, feed: null, startedAt: day, endedAt: null, seconds: null
+      }));
+    });
   }
 
   /** Every creator UUID that an item still refers to (the CreatorMap keeps only these). */
@@ -1911,7 +1963,7 @@ export class PiPgmService {
     this.assets.set(assetId, {
       id: assetId,
       filename: input.filename,
-      mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      mimeType: SLIDE_MIME[slideExtensionOf(input.filename) ?? "pptx"],
       kind: "pptx",
       sizeBytes: buffer?.length ?? 0,
       createdAt,
@@ -1928,7 +1980,7 @@ export class PiPgmService {
     });
 
     const steps = buildPptxSteps(pptxData);
-    const title = input.title?.trim() || input.filename.replace(/\.pptx$/i, "");
+    const title = input.title?.trim() || input.filename.replace(/\.[a-z0-9]+$/i, "");
 
     const item: PiPgmItem = {
       id: itemId,
@@ -1938,6 +1990,10 @@ export class PiPgmService {
       steps,
       pptx: pptxData
     };
+    const type = normalizeLibraryType(input.type);
+    if (type) item.type = type;
+    const useAt = parseUseAt(input.useAt, USE_AT_ZONE);
+    if (useAt.length > 0) item.useAt = useAt;
     applyItemMetadata(item, input, this.creatorUuid);
 
     this.library.set(item.id, item);
@@ -1950,6 +2006,64 @@ export class PiPgmService {
     return structuredClone(item);
   }
 
+
+  /** Conversions that a restart cut off are marked failed, so they can be started again by hand. */
+  failInterruptedConversions(): void {
+    for (const item of this.library.values()) {
+      const state = item.pptx?.conversion?.state;
+      if (state === "queued" || state === "converting") this.setSlideConversion(item.id, { state: "failed", error: "piprogram was restarted during the conversion" });
+    }
+  }
+
+  /** Notes how the conversion of a slide file to pictures is going. */
+  setSlideConversion(itemId: string, conversion: Omit<PptxConversion, "updatedAt">): void {
+    const item = this.library.get(itemId);
+    if (!item?.pptx) return;
+    item.pptx.conversion = { ...conversion, updatedAt: new Date(this.now()).toISOString() };
+    for (const state of this.pipelines.values()) {
+      for (const entry of state.playlist) if (entry.id === itemId && entry.pptx) entry.pptx.conversion = { ...item.pptx.conversion };
+    }
+    this.persistItem(itemId, this.assetIdsOf(item), this.expiryOf(item), this.savedItems.has(itemId));
+  }
+
+  /** The uploaded slide file of an item. */
+  async readSlideFile(itemId: string): Promise<{ filename: string; data: Buffer } | null> {
+    const pptx = this.library.get(itemId)?.pptx;
+    const data = pptx ? await this.readAssetBytes(pptx.assetId) : null;
+    return pptx && data?.length ? { filename: pptx.filename, data } : null;
+  }
+
+  /**
+   * Gives a slide item one picture per slide. A feed that has the item on air stays on the same slide.
+   * Returns false when the item is gone.
+   */
+  attachSlidePictures(itemId: string, pages: Array<{ pageNumber: number; filename: string; mimeType: string; data: Buffer }>): boolean {
+    const item = this.library.get(itemId);
+    if (!item?.pptx) return false;
+    const oldIds = item.pptx.pages?.map((p) => p.assetId) ?? [];
+    for (const id of oldIds) this.assets.delete(id);
+    const createdAt = new Date(this.now()).toISOString();
+    item.pptx.pages = pages.map((page) => {
+      const assetId = this.nextId("asset");
+      const assetUrl = `/api/v1/pipgm/assets/${encodeURIComponent(assetId)}`;
+      this.assets.set(assetId, { id: assetId, filename: page.filename, mimeType: page.mimeType, kind: "slide", sizeBytes: page.data.length, createdAt, url: assetUrl, data: page.data });
+      return { pageNumber: page.pageNumber, assetId, assetUrl };
+    });
+    item.pptx.slideCount = pages.length;
+    item.pptx.conversion = { state: "done", updatedAt: createdAt };
+    const before = item.steps;
+    item.steps = buildPptxSteps(item.pptx);
+    for (const state of this.pipelines.values()) {
+      if (state.activeItemId !== itemId) continue;
+      const slide = before[state.currentStep]?.slideNumber ?? 1;
+      state.currentStep = Math.max(0, Math.min(slide, item.steps.length) - 1);
+    }
+    this.syncLibraryItemToPlaylists(item);
+    // The pictures are new, so their bytes are sent; the slide file is sent again only if this process still holds it.
+    this.persistItem(itemId, this.assetIdsOf(item), this.expiryOf(item));
+    if (oldIds.length) void this.libraryStore?.removeAssets(oldIds).catch(() => undefined);
+    return true;
+  }
 
   controlCanvaPresentation(request: CanvaControlRequest): CanvaControlResult {
     const targetIds: PiPgmPipelineId[] = [];
